@@ -23,6 +23,7 @@ def run(root):
 def copy_tree(destination):
     shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(destination, ".github"))
     shutil.copy2(os.path.join(ROOT, "qodana.yml"), os.path.join(destination, "qodana.yml"))
+    shutil.copy2(os.path.join(ROOT, "build.gradle.kts"), os.path.join(destination, "build.gradle.kts"))
 
 
 def expect_failure(name, mutate, token):
@@ -435,6 +436,43 @@ def main():
             "python3 scripts/gradle_check_gate.py check",
         ),
         "restored retired Gradle retry wrapper",
+    )
+    expect_failure(
+        "Java latest patch disabled",
+        lambda root: replace(os.path.join(root, ".github/workflows/codeql.yml"),
+                             "check-latest: true", "check-latest: false"),
+        "Java lifecycle selector/patch policy drift",
+    )
+    expect_failure(
+        "Java major differs from owner",
+        lambda root: replace_regex(os.path.join(root, ".github/workflows/host-api-evidence.yml"),
+                                   r"^          java-version: [0-9]+$", "          java-version: 99"),
+        "Java lifecycle selector/patch policy drift",
+    )
+    expect_failure(
+        "Java workflow missing from ownership scope",
+        lambda root: replace(os.path.join(root, ".github/dependency-update-policy.json"),
+                             ',\n        ".github/workflows/starter-e2e.yml"', ''),
+        "Java lifecycle ownership scope differs",
+    )
+    expect_failure(
+        "ARM64 runner differs from owner",
+        lambda root: replace_regex(os.path.join(root, ".github/workflows/qodana-full.yml"),
+                                   r"^    runs-on: ubuntu-\d{2}[.]\d{2}-arm$", "    runs-on: ubuntu-99.04-arm"),
+        "ARM64 lifecycle label drift",
+    )
+    expect_failure(
+        "Starter JVM differs from owner",
+        lambda root: replace_regex(os.path.join(root, "build.gradle.kts"),
+                                   r"languageVersion = JavaLanguageVersion[.]of\([0-9]+\)",
+                                   "languageVersion = JavaLanguageVersion.of(99)"),
+        "Starter Java launcher differs",
+    )
+    expect_failure(
+        "actionlint adapter differs from owner",
+        lambda root: replace_regex(os.path.join(root, ".github/actionlint.yaml"),
+                                   r"^    - ubuntu-\d{2}[.]\d{2}-arm$", "    - ubuntu-99.04-arm"),
+        "actionlint ARM64 compatibility adapter differs",
     )
     print("all workflow-policy fixtures passed")
     return 0

@@ -53,19 +53,30 @@ def classify(pull, pages, expected_head):
         paths.add(name)
         # CodeQL workflow changes are fail-closed. The dynamic fixture proves the
         # upload-artifact path; init/analyze changes are admitted only as immutable
-        # SHA pin-only churn, with every other YAML mutation still rejected.
+        # SHA pin-only churn and the exact setup-java patch-selection input;
+        # other YAML mutations remain rejected.
         if name == ".github/workflows/codeql.yml":
             require(status == "modified", "unsupported CodeQL workflow change type")
             patch = f.get("patch")
             require(isinstance(patch, str) and patch, "CodeQL change has no complete reviewable patch")
-            changes = [line[1:].strip() for line in patch.splitlines()
+            lines = patch.splitlines()
+            changes = [(i, line) for i, line in enumerate(lines)
                        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
             allowed_pin = re.compile(
                 r"uses: (?:actions/upload-artifact|actions/setup-java|github/codeql-action/(?:init|analyze))@"
                 r"[0-9a-f]{40}(?:\s+# v[0-9A-Za-z.+-]+)?"
             )
-            require(changes and all(allowed_pin.fullmatch(line) for line in changes),
-                    "CodeQL YAML changes beyond approved immutable action pins are not proven")
+            def allowed_java_patch(i, line):
+                # Only the exact native patch input of the existing setup-java
+                # step, with unchanged adjacent context. No unrelated edits.
+                return (line == "+          check-latest: true" and i >= 3 and i + 1 < len(lines)
+                        and re.fullmatch(r"         uses: actions/setup-java@[0-9a-f]{40}(?: # v[0-9A-Za-z.+-]+)?", lines[i - 3])
+                        and lines[i - 2] == "         with:"
+                        and lines[i - 1] == "           distribution: zulu"
+                        and re.fullmatch(r"           java-version: [1-9][0-9]*", lines[i + 1]))
+            require(changes and all(allowed_pin.fullmatch(line[1:].strip()) or allowed_java_patch(i, line)
+                                    for i, line in changes),
+                    "CodeQL YAML changes beyond approved immutable action pins or scoped Java patch selection are not proven")
         if status == "renamed":
             old = f.get("previous_filename")
             require(isinstance(old, str) and old and not old.startswith("/") and ".." not in old.split("/"), "rename missing previous path")
@@ -161,6 +172,28 @@ def self_test():
         "+        uses: actions/setup-java@" + "b" * 40 + " # v6.2.0"
     )
     assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": setup_java_pin_patch}]], sha)
+    java_patch = (
+        "@@ -150,4 +150,5 @@\n"
+        "         uses: actions/setup-java@" + "a" * 40 + " # v6.3.0\n"
+        "         with:\n"
+        "           distribution: zulu\n"
+        "+          check-latest: true\n"
+        "           java-version: 25"
+    )
+    assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": java_patch}]], sha)
+    for bad in (
+        java_patch.replace("check-latest: true", "check-latest: false"),
+        java_patch.replace("actions/setup-java@", "actions/setup-node@"),
+        java_patch.replace("+          check-latest", "-          check-latest"),
+        java_patch + "\n+        permissions: write-all",
+        java_patch.replace("           java-version: 25", "+          java-version: 99"),
+    ):
+        try:
+            classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": bad}]], sha)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unscoped CodeQL Java patch was accepted")
     unpinned_codeql_patch = "@@ -1 +1 @@\n-        uses: github/codeql-action/init@" + "a" * 40 + "\n+        uses: github/codeql-action/init@v4"
     try:
         classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": unpinned_codeql_patch}]], sha)

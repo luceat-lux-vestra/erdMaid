@@ -219,6 +219,76 @@ def check_native_gradle_validation(root):
             raise ValueError(f"{name} masks Gradle validation failure")
 
 
+def check_dependency_lifecycle(root):
+    """Check reviewed declarations, not upstream latest resolution (EG #28 owns it)."""
+    with open(os.path.join(root, ".github", "dependency-update-policy.json"), encoding="utf-8") as handle:
+        registry = json.load(handle)
+    entries = registry.get("entries")
+    if not isinstance(entries, list) or len(entries) != 2:
+        raise ValueError("dependency lifecycle requires two scoped ownership entries")
+    by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
+    if set(by_id) != {"java-lts-major", "github-hosted-linux-arm64"}:
+        raise ValueError("dependency lifecycle ownership entries missing or duplicated")
+    java, arm = by_id["java-lts-major"], by_id["github-hosted-linux-arm64"]
+    for entry in (java, arm):
+        if entry.get("strategy") != "UPDATE_PR" or not all(
+            isinstance(entry.get(key), str) and entry[key].strip()
+            for key in ("authority", "mechanism", "owner", "validation")
+        ):
+            raise ValueError("dependency lifecycle ownership evidence incomplete")
+    major = java.get("provenance", {}).get("selector")
+    label = arm.get("provenance", {}).get("label")
+    if not isinstance(major, str) or not re.fullmatch(r"[1-9][0-9]*", major):
+        raise ValueError("Java lifecycle selector must be a literal major")
+    if not isinstance(label, str) or not re.fullmatch(r"ubuntu-\d{2}[.]\d{2}-arm", label):
+        raise ValueError("ARM64 lifecycle selector must be an explicit hosted label")
+
+    observed_java, observed_arm = set(), set()
+    workflow_dir = os.path.join(root, ".github", "workflows")
+    for name in sorted(os.listdir(workflow_dir)):
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        path = ".github/workflows/" + name
+        with open(os.path.join(root, path), encoding="utf-8") as handle:
+            text = handle.read()
+        # Literal block steps; unsupported declarations require review.
+        java_steps = re.findall(
+            r"(?m)^        uses: actions/setup-java@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?\n"
+            r"        with:\n          distribution: zulu\n"
+            r"          check-latest: true\n          java-version: ([1-9][0-9]*)$",
+            text,
+        )
+        if len(java_steps) != text.count("actions/setup-java@") or any(v != major for v in java_steps):
+            raise ValueError(f"{path}: Java lifecycle selector/patch policy drift")
+        if java_steps:
+            observed_java.add(path)
+        arm_labels = re.findall(r"(?m)^    runs-on: (ubuntu-\d{2}[.]\d{2}-arm)[ \t]*$", text)
+        all_arm_labels = re.findall(r"ubuntu-\d{2}[.]\d{2}-arm\b", text)
+        if len(arm_labels) != len(all_arm_labels) or any(v != label for v in arm_labels):
+            raise ValueError(f"{path}: ARM64 lifecycle label drift or unsupported declaration")
+        if arm_labels:
+            observed_arm.add(path)
+    for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
+        paths = entry.get("source_paths")
+        if (not isinstance(paths, list) or not paths or len(paths) != len(set(paths))
+                or set(paths) != observed or entry.get("source") not in observed):
+            raise ValueError(f"{kind} lifecycle ownership scope differs from actual workflows")
+
+    # Starter JVM is a test-runtime obligation, not a production bytecode target.
+    with open(os.path.join(root, "build.gradle.kts"), encoding="utf-8") as handle:
+        gradle = handle.read()
+    launchers = re.findall(r"(?m)^\s*languageVersion = JavaLanguageVersion[.]of\(([0-9]+)\)\s*$", gradle)
+    if launchers != [major]:
+        raise ValueError("Starter Java launcher differs from reviewed lifecycle selector")
+    adapter = os.path.join(root, ".github", "actionlint.yaml")
+    if os.path.isfile(adapter):
+        with open(adapter, encoding="utf-8") as handle:
+            active = "\n".join(line for line in handle if not line.lstrip().startswith("#"))
+        labels = re.findall(r"(?m)^\s*-\s+(ubuntu-\d{2}[.]\d{2}-arm)\s*$", active)
+        if labels and labels != [label]:
+            raise ValueError("actionlint ARM64 compatibility adapter differs from reviewed label")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -234,6 +304,7 @@ def main():
         check_workflow_security(args.root)
         check_qodana_config_authority(args.root)
         check_native_gradle_validation(args.root)
+        check_dependency_lifecycle(args.root)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         return fail(str(error))
     print(

@@ -225,6 +225,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          check-latest: true
           java-version: 25
 
       - name: Setup Gradle
@@ -355,6 +356,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          check-latest: true
           java-version: 25
 
       - name: Setup Gradle
@@ -450,6 +452,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          check-latest: true
           java-version: 25
 
       - name: Qodana - Code Inspection
@@ -522,6 +525,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          check-latest: true
           java-version: 25
 
       - name: Setup Gradle
@@ -934,6 +938,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
+          check-latest: true
           java-version: 25
 
       - name: Generate untrusted PR packaged-runtime dependency graph without submission

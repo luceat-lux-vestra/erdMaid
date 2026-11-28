@@ -1,0 +1,48 @@
+{
+  "schema": "erdmaid/dependency-update-policy/v1",
+  "policy": "EG-DEP-001",
+  "owner": "luceat-lux-vestra/erdMaid#263",
+  "reviewed_at": "2026-11-28",
+  "entries": [
+    {
+      "id": "java-lts-major",
+      "source": ".github/workflows/build.yml",
+      "source_paths": [
+        ".github/workflows/build.yml",
+        ".github/workflows/codeql.yml",
+        ".github/workflows/dependency-submission.yml",
+        ".github/workflows/gradle-cache-seed.yml",
+        ".github/workflows/host-api-evidence.yml",
+        ".github/workflows/marketplace-candidate.yml",
+        ".github/workflows/qodana-full.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/starter-e2e.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://api.adoptium.net/v3/info/available_releases",
+      "mechanism": "Use existing native setup-java Zulu LTS major with check-latest patch selection. Central read-only provider comparison selects the latest LTS major; an ordinary reviewed PR updates every coupled runtime and verifies actual host/build compatibility. No separate updater.",
+      "owner": "luceat-lux-vestra/erdMaid#263",
+      "validation": "Existing Workflow Static Analysis enforces selector, exact workflow coverage, Zulu patch policy and Starter launcher parity. Actual build/test, host API, Starter E2E, dependency graph and protected-main CodeQL/Qodana/release authority remain independent.",
+      "provenance": {
+        "selector": "25"
+      }
+    },
+    {
+      "id": "github-hosted-linux-arm64",
+      "source": ".github/workflows/build.yml",
+      "source_paths": [
+        ".github/workflows/build.yml",
+        ".github/workflows/dependency-submission.yml",
+        ".github/workflows/qodana-full.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://github.com/actions/runner-images",
+      "mechanism": "Explicit current GA ARM64 runner; existing central read-only comparison and ordinary reviewed migration PR. Preserve architecture of inspection and packaged-runtime graph lanes; no x64 fallback.",
+      "owner": "luceat-lux-vestra/erdMaid#263",
+      "validation": "Workflow Static Analysis checks exact ARM64 scope and actionlint compatibility adapter parity. Actual ARM64 inspection, Qodana, graph validation and protected-main operational evidence remain required.",
+      "provenance": {
+        "label": "ubuntu-26.04-arm"
+      }
+    }
+  ]
+}
