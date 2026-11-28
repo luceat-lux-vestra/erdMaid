@@ -25,6 +25,10 @@ RUNTIME_SCOPE_ENV_LINE = (
 )
 
 RELEVANT_PATHS = frozenset({
+    ".java-version",
+    "build.gradle.kts",
+    "settings.gradle.kts",
+    "gradle.properties",
     ".github/workflows/dependency-submission.yml",
     ".github/workflows/build.yml",
     "scripts/trusted_dependency_submission_validation.py",

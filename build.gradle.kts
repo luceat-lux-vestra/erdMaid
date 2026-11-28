@@ -24,6 +24,10 @@ val buildTimestampVersion: String = LocalDateTime.now().format(DateTimeFormatter
 val resolvedPluginVersion = providers.gradleProperty("buildVersion").orElse(buildTimestampVersion)
 version = resolvedPluginVersion.get()
 
+// Native maintenance selector shared by CI and the Starter JVM.
+val maintenanceJavaLanguageVersion = providers.fileContents(layout.projectDirectory.file(".java-version"))
+    .asText.map { JavaLanguageVersion.of(it.trim().toInt()) }
+
 // Starter/Driver follows the maintained 2026.3 IntelliJ Platform dependency.
 // Keep process-level evidence on the same released platform as compile/test and Host API gates.
 
@@ -178,7 +182,7 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
         testClassesDirs = integrationTestSourceSet.output.classesDirs
         classpath = integrationTestSourceSet.runtimeClasspath
         javaLauncher = javaToolchains.launcherFor {
-            languageVersion = JavaLanguageVersion.of(25)
+            languageVersion.set(maintenanceJavaLanguageVersion)
         }
         // Starter 263 touches JDK-internal BasicFileAttributesHolder while unpacking the IDE.
         jvmArgs("--add-exports=java.base/sun.nio.fs=ALL-UNNAMED")

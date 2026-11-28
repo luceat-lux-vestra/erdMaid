@@ -6,8 +6,9 @@
   "entries": [
     {
       "id": "java-lts-major",
-      "source": ".github/workflows/build.yml",
+      "source": ".java-version",
       "source_paths": [
+        ".java-version",
         ".github/workflows/build.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
@@ -20,11 +21,11 @@
       ],
       "strategy": "UPDATE_PR",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Use existing native setup-java Zulu LTS major with check-latest patch selection. Central read-only provider comparison selects the latest LTS major; an ordinary reviewed PR updates every coupled runtime and verifies actual host/build compatibility. No separate updater.",
+      "mechanism": "Native setup-java reads the tracked .java-version and resolves the newest patch. Gradle Starter reads the same file. Candidate CI uses its actual checkout; protected historical scan/release uses the exact active workflow revision's maintenance selector, without a historical fallback. Central audit resolves upstream LTS major; ordinary reviewed PRs change the one version file and verify compatibility.",
       "owner": "luceat-lux-vestra/erdMaid#263",
-      "validation": "Existing Workflow Static Analysis enforces selector, exact workflow coverage, Zulu patch policy and Starter launcher parity. Actual build/test, host API, Starter E2E, dependency graph and protected-main CodeQL/Qodana/release authority remain independent.",
+      "validation": "Static ownership and exact checkout provenance; real build/test, Starter E2E, host API, dependency submission, cache seed and protected-main historical CodeQL/Qodana and release preflight obligations remain independent.",
       "provenance": {
-        "selector": "25"
+        "selector_file": ".java-version"
       }
     },
     {

@@ -220,15 +220,14 @@ def check_native_gradle_validation(root):
 
 
 def check_dependency_lifecycle(root):
-    """Check reviewed declarations, not upstream latest resolution (EG #28 owns it)."""
+    """Verify native selector consumers and ownership; upstream resolution belongs to EG."""
     with open(os.path.join(root, ".github", "dependency-update-policy.json"), encoding="utf-8") as handle:
-        registry = json.load(handle)
-    entries = registry.get("entries")
-    if not isinstance(entries, list) or len(entries) != 2:
-        raise ValueError("dependency lifecycle requires two scoped ownership entries")
-    by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
-    if set(by_id) != {"java-lts-major", "github-hosted-linux-arm64"}:
-        raise ValueError("dependency lifecycle ownership entries missing or duplicated")
+        entries = json.load(handle)["entries"]
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError("invalid dependency lifecycle registry")
+    by_id = {entry.get("id"): entry for entry in entries}
+    if len(by_id) != len(entries) or not {"java-lts-major", "github-hosted-linux-arm64"} <= by_id.keys():
+        raise ValueError("dependency lifecycle ownership missing or duplicated")
     java, arm = by_id["java-lts-major"], by_id["github-hosted-linux-arm64"]
     for entry in (java, arm):
         if entry.get("strategy") != "UPDATE_PR" or not all(
@@ -236,14 +235,17 @@ def check_dependency_lifecycle(root):
             for key in ("authority", "mechanism", "owner", "validation")
         ):
             raise ValueError("dependency lifecycle ownership evidence incomplete")
-    major = java.get("provenance", {}).get("selector")
+    selector = java.get("provenance", {}).get("selector_file")
+    if selector != ".java-version" or java.get("source") != selector:
+        raise ValueError("Java lifecycle must use the native tracked version file")
+    with open(os.path.join(root, selector), encoding="utf-8") as handle:
+        if not re.fullmatch(r"[1-9][0-9]*\n?", handle.read()):
+            raise ValueError("Java lifecycle selector file must contain one literal major")
     label = arm.get("provenance", {}).get("label")
-    if not isinstance(major, str) or not re.fullmatch(r"[1-9][0-9]*", major):
-        raise ValueError("Java lifecycle selector must be a literal major")
     if not isinstance(label, str) or not re.fullmatch(r"ubuntu-\d{2}[.]\d{2}-arm", label):
         raise ValueError("ARM64 lifecycle selector must be an explicit hosted label")
 
-    observed_java, observed_arm = set(), set()
+    observed_java, observed_arm = {selector}, set()
     workflow_dir = os.path.join(root, ".github", "workflows")
     for name in sorted(os.listdir(workflow_dir)):
         if not name.endswith((".yml", ".yaml")):
@@ -251,35 +253,46 @@ def check_dependency_lifecycle(root):
         path = ".github/workflows/" + name
         with open(os.path.join(root, path), encoding="utf-8") as handle:
             text = handle.read()
-        # Literal block steps; unsupported declarations require review.
-        java_steps = re.findall(
-            r"(?m)^        uses: actions/setup-java@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?\n"
-            r"        with:\n          distribution: zulu\n"
-            r"          check-latest: true\n          java-version: ([1-9][0-9]*)$",
-            text,
-        )
-        if len(java_steps) != text.count("actions/setup-java@") or any(v != major for v in java_steps):
-            raise ValueError(f"{path}: Java lifecycle selector/patch policy drift")
-        if java_steps:
-            observed_java.add(path)
+        checked_java = 0
+        for job in read_jobs(text).values():
+            checkout = None
+            maintenance_checkout = None
+            for step in re.split(r"(?m)^      - ", job)[1:]:
+                action = re.search(r"(?m)^(?:        )?uses: (actions/[^@\s]+)@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?$", step)
+                if not action:
+                    continue
+                if action[1] == "actions/checkout":
+                    destination = re.findall(r"(?m)^          path: ([^\s#]+)$", step)
+                    checkout = destination[0] if len(destination) == 1 else "." if not destination else None
+                    if re.findall(r"(?m)^          ref: (.+)$", step) == ["${{ github.workflow_sha }}"]:
+                        if maintenance_checkout is not None:
+                            raise ValueError(f"{path}: ambiguous maintenance source checkout")
+                        maintenance_checkout = checkout
+                elif action[1] == "actions/setup-java":
+                    checked_java += 1
+                    checkout = maintenance_checkout if maintenance_checkout is not None else checkout
+                    if checkout is None or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", checkout) or ".." in checkout.split("/"):
+                        raise ValueError(f"{path}: unsupported checkout destination")
+                    expected = os.path.normpath(os.path.join(checkout, selector))
+                    files = re.findall(r"(?m)^          java-version-file: ([^\s#]+)$", step)
+                    if (files != [expected]
+                            or re.search(r"(?m)^          java-version:", step)
+                            or re.findall(r"(?m)^          check-latest: (.+)$", step) != ["true"]):
+                        raise ValueError(f"{path}: Java lifecycle file/patch policy drift")
+                    observed_java.add(path)
+        if checked_java != text.count("actions/setup-java@"):
+            raise ValueError(f"{path}: unsupported Java lifecycle declaration")
         arm_labels = re.findall(r"(?m)^    runs-on: (ubuntu-\d{2}[.]\d{2}-arm)[ \t]*$", text)
-        all_arm_labels = re.findall(r"ubuntu-\d{2}[.]\d{2}-arm\b", text)
-        if len(arm_labels) != len(all_arm_labels) or any(v != label for v in arm_labels):
+        if len(arm_labels) != len(re.findall(r"ubuntu-\d{2}[.]\d{2}-arm\b", text)) or any(v != label for v in arm_labels):
             raise ValueError(f"{path}: ARM64 lifecycle label drift or unsupported declaration")
         if arm_labels:
             observed_arm.add(path)
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
-        if (not isinstance(paths, list) or not paths or len(paths) != len(set(paths))
+        if (not isinstance(paths, list) or len(paths) != len(set(paths))
                 or set(paths) != observed or entry.get("source") not in observed):
             raise ValueError(f"{kind} lifecycle ownership scope differs from actual workflows")
 
-    # Starter JVM is a test-runtime obligation, not a production bytecode target.
-    with open(os.path.join(root, "build.gradle.kts"), encoding="utf-8") as handle:
-        gradle = handle.read()
-    launchers = re.findall(r"(?m)^\s*languageVersion = JavaLanguageVersion[.]of\(([0-9]+)\)\s*$", gradle)
-    if launchers != [major]:
-        raise ValueError("Starter Java launcher differs from reviewed lifecycle selector")
     adapter = os.path.join(root, ".github", "actionlint.yaml")
     if os.path.isfile(adapter):
         with open(adapter, encoding="utf-8") as handle:

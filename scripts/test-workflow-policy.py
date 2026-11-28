@@ -23,7 +23,7 @@ def run(root):
 def copy_tree(destination):
     shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(destination, ".github"))
     shutil.copy2(os.path.join(ROOT, "qodana.yml"), os.path.join(destination, "qodana.yml"))
-    shutil.copy2(os.path.join(ROOT, "build.gradle.kts"), os.path.join(destination, "build.gradle.kts"))
+    shutil.copy2(os.path.join(ROOT, ".java-version"), os.path.join(destination, ".java-version"))
 
 
 def expect_failure(name, mutate, token):
@@ -127,7 +127,7 @@ def check_gradle_seed_input_paths(root):
     expected = [
         ".github/workflows/gradle-cache-seed.yml",
         "build.gradle.kts", "settings.gradle.kts",
-        "gradle.properties", "gradle/**",
+        "gradle.properties", ".java-version", "gradle/**",
     ]
     if paths != expected:
         raise AssertionError(f"cache seed input path drift: {paths!r} != {expected!r}")
@@ -441,13 +441,13 @@ def main():
         "Java latest patch disabled",
         lambda root: replace(os.path.join(root, ".github/workflows/codeql.yml"),
                              "check-latest: true", "check-latest: false"),
-        "Java lifecycle selector/patch policy drift",
+        "Java lifecycle file/patch policy drift",
     )
     expect_failure(
-        "Java major differs from owner",
-        lambda root: replace_regex(os.path.join(root, ".github/workflows/host-api-evidence.yml"),
-                                   r"^          java-version: [0-9]+$", "          java-version: 99"),
-        "Java lifecycle selector/patch policy drift",
+        "Java runtime bypasses version file",
+        lambda root: replace(os.path.join(root, ".github/workflows/host-api-evidence.yml"),
+                             "java-version-file: .java-version", "java-version: 99"),
+        "Java lifecycle file/patch policy drift",
     )
     expect_failure(
         "Java workflow missing from ownership scope",
@@ -462,11 +462,16 @@ def main():
         "ARM64 lifecycle label drift",
     )
     expect_failure(
-        "Starter JVM differs from owner",
-        lambda root: replace_regex(os.path.join(root, "build.gradle.kts"),
-                                   r"languageVersion = JavaLanguageVersion[.]of\([0-9]+\)",
-                                   "languageVersion = JavaLanguageVersion.of(99)"),
-        "Starter Java launcher differs",
+        "invalid Java version file",
+        lambda root: replace_regex(os.path.join(root, ".java-version"),
+                                   r"^[0-9]+$", "latest"),
+        "Java lifecycle selector file must contain one literal major",
+    )
+    expect_failure(
+        "historical Qodana scan reads old candidate instead of active maintenance selector",
+        lambda root: replace(os.path.join(root, ".github/workflows/qodana-full.yml"),
+                             "java-version-file: .java-version", "java-version-file: .qodana-source/.java-version"),
+        "Java lifecycle file/patch policy drift",
     )
     expect_failure(
         "actionlint adapter differs from owner",
