@@ -49,6 +49,7 @@ def check(path: Path) -> None:
         "build.gradle.kts",
         "settings.gradle.kts",
         "gradle.properties",
+        ".java-version",
         "gradle/**",
         ".github/workflows/dependency-submission.yml",
     ]

@@ -102,7 +102,8 @@ jobs:
           host_api_evidence="$(jq -r '
             [.[][] | .filename, (.previous_filename // "")] as $paths
             | any($paths[];
-                . == ".github/workflows/host-api-evidence.yml"
+                . == ".java-version"
+                or . == ".github/workflows/host-api-evidence.yml"
                 or . == "scripts/database_host_api_inventory.py"
                 or . == "scripts/test_database_host_api_inventory.py"
                 or . == "scripts/datagrip_host_api_evidence.py"
@@ -117,7 +118,8 @@ jobs:
           starter_e2e="$(jq -r '
             [.[][] | .filename, (.previous_filename // "")] as $paths
             | any($paths[];
-                . == "build.gradle.kts"
+                . == ".java-version"
+                or . == "build.gradle.kts"
                 or . == ".github/workflows/starter-e2e.yml"
                 or startswith("src/integrationTest/")
               )
@@ -225,7 +227,8 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          check-latest: true
+          java-version-file: .java-version
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
@@ -355,7 +358,8 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          check-latest: true
+          java-version-file: .java-version
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
@@ -450,7 +454,8 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          check-latest: true
+          java-version-file: .java-version
 
       - name: Qodana - Code Inspection
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -522,7 +527,8 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          check-latest: true
+          java-version-file: .java-version
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
@@ -655,6 +661,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -734,21 +741,28 @@ jobs:
             --codeql .github/workflows/codeql.yml \
             --pr-workflow .github/workflows/build.yml
 
-      - name: Classify CodeQL workflow changes against exact PR HEAD
+      - name: Classify CodeQL workflow changes against exact PR sources
         id: codeql-fixture-scope
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr-metadata.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
+          [[ "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          git show "$EXPECTED_BASE:.github/workflows/codeql.yml" > "$RUNNER_TEMP/base-codeql.yml"
+          git show "$EXPECTED_HEAD:.github/workflows/codeql.yml" > "$RUNNER_TEMP/head-codeql.yml"
+          cmp "$RUNNER_TEMP/head-codeql.yml" .github/workflows/codeql.yml
           python3 scripts/trusted_workflow_validation.py classify \
             --pull "$RUNNER_TEMP/pr-metadata.json" \
             --pages "$RUNNER_TEMP/pr-files.json" \
-            --head "$EXPECTED_HEAD" >> "$GITHUB_OUTPUT"
+            --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" \
+            --base-codeql "$RUNNER_TEMP/base-codeql.yml" \
+            --head-codeql "$RUNNER_TEMP/head-codeql.yml" >> "$GITHUB_OUTPUT"
 
       - name: Initialize PR-only CodeQL runtime
         if: steps.codeql-fixture-scope.outputs.required == 'true'
@@ -934,7 +948,8 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 25
+          check-latest: true
+          java-version-file: .java-version
 
       - name: Generate untrusted PR packaged-runtime dependency graph without submission
         if: ${{ steps.dependency-scope.outputs.required == 'true' }}

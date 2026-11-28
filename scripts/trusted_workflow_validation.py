@@ -15,8 +15,10 @@ from release_codeql_gate import eligible_run
 from release_codeql_verdict import check
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+CODEQL_WORKFLOW = ".github/workflows/codeql.yml"
 CODEQL_INPUTS = frozenset({
-    ".github/workflows/codeql.yml",
+    CODEQL_WORKFLOW,
+    ".java-version",
     "scripts/release_codeql_verdict.py",
     "scripts/release_codeql_gate.py",
     "scripts/trusted_workflow_validation.py",
@@ -31,10 +33,78 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def classify(pull, pages, expected_head):
+PINNED_ACTION = re.compile(
+    r"(?m)^([ \t]*(?:- )?uses: )([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@"
+    r"([0-9a-f]{40})(?:[ \t]+#[^\n]*)?$"
+)
+
+
+def normalize_codeql_maintenance(source, *, candidate):
+    """Compare complete sources; normalize the independently validated Java provision.
+
+    A source migration is not a patch allowlist. Keep triggers, permissions,
+    conditions, action identities, analysis languages, upload and release
+    semantics in the comparison. The old numeric declaration is understood
+    only on the base side of this source comparison, never as a runtime fallback.
+    """
+    require(isinstance(source, str) and source, "missing complete CodeQL source")
+    provisioning = re.compile(
+        r"(?m)^      - name: Fetch exact maintenance Java selector\n"
+        r"(?P<condition>        if: [^\n]+\n)"
+        r"        uses: actions/checkout@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?\n"
+        r"        with:\n"
+        r"          ref: \$\{\{ github.workflow_sha \}\}\n"
+        r"          path: [.]maintenance-source\n"
+        r"          sparse-checkout: [.]java-version\n"
+        r"          sparse-checkout-cone-mode: false\n"
+        r"          persist-credentials: false\n\n"
+        r"      - name: Verify maintenance selector source\n"
+        r"(?P=condition)"
+        r"        env:\n"
+        r"          MAINTENANCE_SHA: \$\{\{ github.workflow_sha \}\}\n"
+        r"        run: [|]\n"
+        r"          set -euo pipefail\n"
+        r'          test "\$\(git -C [.]maintenance-source rev-parse HEAD\)" = "\$MAINTENANCE_SHA"\n'
+        r"          test -s [.]maintenance-source/[.]java-version\n\n"
+    )
+    java = re.compile(
+        r"(?m)^      - name: Setup Java(?: [1-9][0-9]*)?\n"
+        r"(        if: [^\n]+\n)"
+        r"(        uses: actions/setup-java@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?\n)"
+        r"        with:\n"
+        r"          distribution: zulu\n"
+        r"(          check-latest: true\n)?"
+        r"(          java-version(?:-file: [.]maintenance-source/[.]java-version|: [1-9][0-9]*))\n"
+    )
+    matches = list(java.finditer(source))
+    require(len(matches) == source.count("actions/setup-java@") == 1,
+            "unsupported CodeQL Java setup contract")
+    match = matches[0]
+    sources = list(provisioning.finditer(source))
+    if candidate or sources:
+        require(len(sources) == 1 and sources[0].end() == match.start()
+                and sources[0]["condition"] == match[1]
+                and match[3] and match[4] == "          java-version-file: .maintenance-source/.java-version",
+                "CodeQL maintenance selector must be bound to the exact active workflow revision")
+        start = sources[0].start()
+    else:
+        require(re.fullmatch(r"          java-version: [1-9][0-9]*", match[4]),
+                "unsupported historical CodeQL base declaration")
+        start = match.start()
+    source = (source[:start] + "      - name: Setup Java\n" + match[1] + match[2] +
+              "        with:\n          distribution: zulu\n"
+              "          java-version-file: .maintenance-source/.java-version\n"
+              "          check-latest: true\n" + source[match.end():])
+    return PINNED_ACTION.sub(lambda m: m[1] + m[2] + "@<reviewed-immutable-pin>", source)
+
+
+def classify(pull, pages, expected_head, expected_base, base_codeql, head_codeql):
     require(isinstance(expected_head, str) and SHA.fullmatch(expected_head), "invalid expected PR HEAD")
-    require(isinstance(pull, dict) and isinstance(pull.get("head"), dict), "missing PR metadata")
+    require(isinstance(expected_base, str) and SHA.fullmatch(expected_base), "invalid expected PR base")
+    require(isinstance(pull, dict) and isinstance(pull.get("head"), dict)
+            and isinstance(pull.get("base"), dict), "missing PR metadata")
     require(pull["head"].get("sha") == expected_head, "PR HEAD changed during classification")
+    require(pull["base"].get("sha") == expected_base, "PR base changed during classification")
     expected_count = pull.get("changed_files")
     require(type(expected_count) is int and 0 < expected_count <= 3000, "invalid or unsupported PR file count")
     require(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages), "invalid paginated file listing")
@@ -51,33 +121,39 @@ def classify(pull, pages, expected_head):
         seen.add(name)
         require(status in {"added", "modified", "removed", "renamed", "copied", "changed", "unchanged"}, "unknown PR file status")
         paths.add(name)
-        # CodeQL workflow changes are fail-closed. The dynamic fixture proves the
-        # upload-artifact path; init/analyze changes are admitted only as immutable
-        # SHA pin-only churn, with every other YAML mutation still rejected.
-        if name == ".github/workflows/codeql.yml":
+        if name == CODEQL_WORKFLOW:
             require(status == "modified", "unsupported CodeQL workflow change type")
-            patch = f.get("patch")
-            require(isinstance(patch, str) and patch, "CodeQL change has no complete reviewable patch")
-            changes = [line[1:].strip() for line in patch.splitlines()
-                       if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
-            allowed_pin = re.compile(
-                r"uses: (?:actions/upload-artifact|actions/setup-java|github/codeql-action/(?:init|analyze))@"
-                r"[0-9a-f]{40}(?:\s+# v[0-9A-Za-z.+-]+)?"
-            )
-            require(changes and all(allowed_pin.fullmatch(line) for line in changes),
-                    "CodeQL YAML changes beyond approved immutable action pins are not proven")
         if status == "renamed":
             old = f.get("previous_filename")
             require(isinstance(old, str) and old and not old.startswith("/") and ".." not in old.split("/"), "rename missing previous path")
+            require(old != CODEQL_WORKFLOW, "unsupported CodeQL workflow rename")
             paths.add(old)
+    require(isinstance(base_codeql, str) and base_codeql and isinstance(head_codeql, str) and head_codeql,
+            "missing complete exact-revision CodeQL sources")
+    require((base_codeql != head_codeql) == (CODEQL_WORKFLOW in paths),
+            "CodeQL changed-file listing does not match complete sources")
+    if CODEQL_WORKFLOW in paths:
+        require(normalize_codeql_maintenance(base_codeql, candidate=False) ==
+                normalize_codeql_maintenance(head_codeql, candidate=True),
+                "CodeQL contract changes beyond reviewed maintenance inputs are not proven")
     return bool(paths & CODEQL_INPUTS)
 
 
 def validate_action_pins(codeql_workflow, pr_workflow):
-    prod = set(re.findall(r"uses:\s*actions/upload-artifact@([0-9a-f]{40})", codeql_workflow))
+    def pins(source):
+        by_action = {}
+        for match in PINNED_ACTION.finditer(source):
+            by_action.setdefault(match[2], set()).add(match[3])
+        return by_action
+
+    prod, pr = pins(codeql_workflow), pins(pr_workflow)
+    require(prod and all(len(values) == 1 and pr.get(action) == values
+                         for action, values in prod.items()),
+            "production CodeQL action identity/pin lacks matching PR execution coverage")
+    uploads = prod.get("actions/upload-artifact", set())
     step = re.search(r"- name: Upload PR-only CodeQL artifact fixture\s*\n"
                      r"\s+if: .*?\n\s+uses:\s*actions/upload-artifact@([0-9a-f]{40})", pr_workflow)
-    require(len(prod) == 1 and step is not None and step.group(1) in prod,
+    require(len(uploads) == 1 and step is not None and step.group(1) in uploads,
             "PR fixture upload pin does not match production CodeQL upload pin")
 
 
@@ -125,56 +201,90 @@ def verify(folder, sha):
 
 def self_test():
     import tempfile
-    sha = "a" * 40
-    pull = {"head": {"sha": sha}, "changed_files": 1}
-    initial_patch = "@@ -1 +1 @@\n-        uses: actions/upload-artifact@" + "a" * 40 + " # v7.0.1\n+        uses: actions/upload-artifact@" + "b" * 40 + " # v7.0.2"
-    assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": initial_patch}]], sha)
-    assert not classify(pull, [[{"filename": "README.md", "status": "modified"}]], sha)
-    assert classify(pull, [[{"filename": "docs/codeql-old.yml", "previous_filename": ".github/workflows/codeql.yml", "status": "renamed"}]], sha)
-    for badpull, badpages, badsha in [
-        (pull, [[]], sha), (pull, [[{"filename": "foo", "status": "unknown"}]], sha),
-        (pull, [[{"filename": "foo", "status": "renamed"}]], sha),
-        (pull, [[{"filename": "foo", "status": "modified"}]], "b" * 40),
-        (pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified"}]], sha),
-        ({"head": {"sha": sha}, "changed_files": 2}, [[{"filename": "foo", "status": "modified"}]], sha),
-        (pull, [[{"filename": "../bad", "status": "added"}]], sha),
-    ]:
+    sha, base_sha = "a" * 40, "b" * 40
+    pull = {"head": {"sha": sha}, "base": {"sha": base_sha}, "changed_files": 1}
+    base_source = (
+        "name: CodeQL\npermissions: {}\njobs:\n  analyze:\n"
+        "    permissions:\n      security-events: write\n    steps:\n"
+        "      - name: Setup Java 25\n"
+        "        if: matrix.language == 'java-kotlin'\n"
+        "        uses: actions/setup-java@" + "a" * 40 + " # v6.3.0\n"
+        "        with:\n          distribution: zulu\n          java-version: 25\n"
+        "      - name: Init\n        uses: github/codeql-action/init@" + "a" * 40 + " # v4.39.3\n"
+        "        with:\n          languages: java-kotlin\n"
+        "      - name: Analyze\n        uses: github/codeql-action/analyze@" + "a" * 40 + " # v4.39.3\n"
+        "        with:\n          upload: always\n"
+    )
+    provision = (
+        "      - name: Fetch exact maintenance Java selector\n"
+        "        if: matrix.language == 'java-kotlin'\n"
+        "        uses: actions/checkout@" + "a" * 40 + " # v7.0.1\n"
+        "        with:\n"
+        "          ref: $\u007b\u007b github.workflow_sha \u007d\u007d\n"
+        "          path: .maintenance-source\n"
+        "          sparse-checkout: .java-version\n"
+        "          sparse-checkout-cone-mode: false\n"
+        "          persist-credentials: false\n\n"
+        "      - name: Verify maintenance selector source\n"
+        "        if: matrix.language == 'java-kotlin'\n"
+        "        env:\n"
+        "          MAINTENANCE_SHA: $\u007b\u007b github.workflow_sha \u007d\u007d\n"
+        "        run: |\n"
+        "          set -euo pipefail\n"
+        '          test "$(git -C .maintenance-source rev-parse HEAD)" = "$MAINTENANCE_SHA"\n'
+        "          test -s .maintenance-source/.java-version\n\n"
+    )
+    head_source = base_source.replace("      - name: Setup Java 25\n", provision + "      - name: Setup Java\n").replace(
+        "          java-version: 25\n",
+        "          check-latest: true\n          java-version-file: .maintenance-source/.java-version\n")
+    changed = [[{"filename": CODEQL_WORKFLOW, "status": "modified"}]]
+    assert classify(pull, changed, sha, base_sha, base_source, head_source)
+    assert classify(pull, changed, sha, base_sha, head_source,
+                    head_source.replace("a" * 40, "c" * 40))
+    assert classify(pull, [[{"filename": ".java-version", "status": "modified"}]],
+                    sha, base_sha, head_source, head_source)
+    assert not classify(pull, [[{"filename": "README.md", "status": "modified"}]],
+                        sha, base_sha, head_source, head_source)
+    for badpull, badpages, badhead, badbase, before, after in (
+        (pull, [[]], sha, base_sha, base_source, head_source),
+        (pull, [[{"filename": "foo", "status": "unknown"}]], sha, base_sha, head_source, head_source),
+        (pull, [[{"filename": "foo", "status": "renamed"}]], sha, base_sha, head_source, head_source),
+        (pull, [[{"filename": "foo", "status": "renamed", "previous_filename": CODEQL_WORKFLOW}]],
+         sha, base_sha, head_source, head_source),
+        (pull, changed, "d" * 40, base_sha, base_source, head_source),
+        (pull, changed, sha, "d" * 40, base_source, head_source),
+        (pull, [[{"filename": "README.md", "status": "modified"}]],
+         sha, base_sha, base_source, head_source),
+        (pull, changed, sha, base_sha, "", head_source),
+        ({**pull, "changed_files": 2}, changed, sha, base_sha, base_source, head_source),
+        (pull, [[{"filename": "../bad", "status": "added"}]], sha, base_sha, head_source, head_source),
+    ):
         try:
-            classify(badpull, badpages, badsha)
+            classify(badpull, badpages, badhead, badbase, before, after)
         except ValueError:
             pass
         else:
-            raise AssertionError("unsafe changed-file listing was accepted")
-    valid_patch = "@@ -171 +171 @@\n-        uses: actions/upload-artifact@" + "a" * 40 + " # v7.0.1\n+        uses: actions/upload-artifact@" + "b" * 40 + " # v7.0.2"
-    assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": valid_patch}]], sha)
-    codeql_pin_patch = (
-        "@@ -147,2 +147,2 @@\n"
-        "-        uses: github/codeql-action/init@" + "a" * 40 + " # v4.38.3\n"
-        "+        uses: github/codeql-action/init@" + "b" * 40 + " # v4.39.3\n"
-        "-        uses: github/codeql-action/analyze@" + "a" * 40 + " # v4.38.3\n"
-        "+        uses: github/codeql-action/analyze@" + "b" * 40 + " # v4.39.3"
-    )
-    assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": codeql_pin_patch}]], sha)
-    setup_java_pin_patch = (
-        "@@ -147 +147 @@\n"
-        "-        uses: actions/setup-java@" + "a" * 40 + " # v6.1.0\n"
-        "+        uses: actions/setup-java@" + "b" * 40 + " # v6.2.0"
-    )
-    assert classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": setup_java_pin_patch}]], sha)
-    unpinned_codeql_patch = "@@ -1 +1 @@\n-        uses: github/codeql-action/init@" + "a" * 40 + "\n+        uses: github/codeql-action/init@v4"
-    try:
-        classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": unpinned_codeql_patch}]], sha)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unpinned CodeQL action update was accepted")
-    bad_patch = "@@ -1 +1 @@\n-name: CodeQL\n+name: Not CodeQL"
-    try:
-        classify(pull, [[{"filename": ".github/workflows/codeql.yml", "status": "modified", "patch": bad_patch}]], sha)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsupported CodeQL YAML mutation was accepted")
+            raise AssertionError("unsafe changed-file listing or source was accepted")
+    for bad in (
+        head_source.replace("check-latest: true", "check-latest: false"),
+        head_source.replace(".java-version", "other-version"),
+        head_source.replace("distribution: zulu", "distribution: temurin"),
+        head_source.replace("java-version-file: .maintenance-source/.java-version", "java-version: 99"),
+        head_source.replace("github.workflow_sha", "github.sha"),
+        head_source.replace("persist-credentials: false", "persist-credentials: true"),
+        head_source.replace("sparse-checkout-cone-mode: false", "sparse-checkout-cone-mode: true"),
+        head_source.replace("security-events: write", "contents: write"),
+        head_source.replace("languages: java-kotlin", "languages: actions"),
+        head_source.replace("upload: always", "upload: never"),
+        head_source.replace("matrix.language == 'java-kotlin'", "always()"),
+        head_source.replace("github/codeql-action/init@" + "a" * 40, "github/codeql-action/init@v4"),
+    ):
+        try:
+            classify(pull, changed, sha, base_sha, base_source, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported CodeQL source change was accepted")
     validate_action_pins("uses: actions/upload-artifact@" + "a" * 40,
                          "- name: Upload PR-only CodeQL artifact fixture\n        if: true\n        uses: actions/upload-artifact@" + "a" * 40)
     try:
@@ -205,6 +315,9 @@ def main():
     c.add_argument("--pull", required=True, type=Path)
     c.add_argument("--pages", required=True, type=Path)
     c.add_argument("--head", required=True)
+    c.add_argument("--base", required=True)
+    c.add_argument("--base-codeql", required=True, type=Path)
+    c.add_argument("--head-codeql", required=True, type=Path)
     for name in ("prepare", "verify"):
         cmd = subs.add_parser(name)
         cmd.add_argument("--dir", required=True, type=Path)
@@ -216,7 +329,9 @@ def main():
     args = p.parse_args()
     try:
         if args.command == "classify":
-            required = classify(json.loads(args.pull.read_text()), json.loads(args.pages.read_text()), args.head)
+            required = classify(json.loads(args.pull.read_text()), json.loads(args.pages.read_text()),
+                                args.head, args.base, args.base_codeql.read_text(encoding="utf-8"),
+                                args.head_codeql.read_text(encoding="utf-8"))
             print("required=" + str(required).lower())
         elif args.command == "prepare":
             prepare(args.dir, args.head)
