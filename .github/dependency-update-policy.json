@@ -6,9 +6,9 @@
   "entries": [
     {
       "id": "java-lts-major",
-      "source": ".java-version",
+      "source": ".github/workflows/java-lts.yml",
       "source_paths": [
-        ".java-version",
+        ".github/workflows/java-lts.yml",
         ".github/workflows/build.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
@@ -17,15 +17,17 @@
         ".github/workflows/marketplace-candidate.yml",
         ".github/workflows/qodana-full.yml",
         ".github/workflows/release.yml",
-        ".github/workflows/starter-e2e.yml"
+        ".github/workflows/starter-e2e.yml",
+        ".github/workflows/starter-e2e-dispatch.yml"
       ],
-      "strategy": "UPDATE_PR",
+      "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Native setup-java reads the tracked .java-version and resolves the newest patch. Gradle Starter reads the same file. Candidate CI uses its actual checkout; protected historical scan/release uses the exact active workflow revision's maintenance selector, without a historical fallback. Central audit resolves upstream LTS major; ordinary reviewed PRs change the one version file and verify compatibility.",
-      "owner": "luceat-lux-vestra/erdMaid#263",
-      "validation": "Static ownership and exact checkout provenance; real build/test, Starter E2E, host API, dependency submission, cache seed and protected-main historical CodeQL/Qodana and release preflight obligations remain independent.",
+      "mechanism": "Canonical Adoptium LTS resolver once per top-level workflow; direct and reusable jobs receive its current major. Zulu check-latest selects current patch. No static selector or fallback; historical scans independently resolve the active workflow LTS.",
+      "owner": "luceat-lux-vestra/erdMaid#267",
+      "validation": "Exact canonical resolver, forwarding and runtime binding, real build/test, Starter E2E, host API, dependency graph, cache seed and historical CodeQL/Qodana/release preflight.",
       "provenance": {
-        "selector_file": ".java-version"
+        "resolver": "adoptium-lts/v1",
+        "resolver_path": ".github/workflows/java-lts.yml"
       }
     },
     {
@@ -43,6 +45,46 @@
       "validation": "Workflow Static Analysis checks exact ARM64 scope and actionlint compatibility adapter parity. Actual ARM64 inspection, Qodana, graph validation and protected-main operational evidence remain required.",
       "provenance": {
         "label": "ubuntu-26.04-arm"
+      }
+    },
+    {
+      "id": "java-lts-metadata-runner",
+      "source": ".github/workflows/java-lts.yml",
+      "source_paths": [
+        ".github/workflows/java-lts.yml"
+      ],
+      "strategy": "CHANNEL",
+      "authority": "https://github.com/actions/runner-images",
+      "mechanism": "Isolated read-only official ubuntu-latest metadata runner; no product build.",
+      "owner": "luceat-lux-vestra/erdMaid#267",
+      "validation": "Canonical resolver identity and exact call permissions.",
+      "provenance": {
+        "label": "ubuntu-latest"
+      }
+    },
+    {
+      "id": "plugin-java-target",
+      "source": "gradle.properties",
+      "source_paths": [
+        "gradle.properties",
+        "build.gradle.kts",
+        "qodana.yml"
+      ],
+      "strategy": "REVIEWED_FREEZE",
+      "authority": "https://plugins.jetbrains.com/docs/intellij/build-number-ranges.html",
+      "mechanism": "Independent product bytecode/API target for supported IDE 2026.2/2026.3 (262/263); not a maintenance JDK selector. Qodana projectJDK is the product analysis target.",
+      "owner": "luceat-lux-vestra/erdMaid#267",
+      "validation": "Existing IDEA/DataGrip verifier targets, Starter/host evidence and actual compiled class file verification.",
+      "provenance": {
+        "property": "pluginJavaRelease",
+        "platform_since_build": "262"
+      },
+      "revisit": {
+        "review_by": "2027-02-28",
+        "constraint": "EVIDENCE",
+        "rationale": "JetBrains SDK table lists Java 25 for 262 and 263; newer classfiles would make the supported IDE unable to load the plugin.",
+        "evidence": "Official JetBrains build-number-ranges table; build.gradle.kts sinceBuild=262 and actual verifier targets; PR266 exact CI host/Starter gates.",
+        "trigger": "Supported IDE baseline, upstream Java target, security evidence or review deadline changes."
       }
     }
   ]

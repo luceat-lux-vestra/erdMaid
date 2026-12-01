@@ -22,6 +22,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
   scan-guard:
     name: CodeQL schedule guard
     runs-on: ubuntu-latest
@@ -68,7 +72,7 @@ jobs:
           echo "No successful scheduled CodeQL run exists for protected main SHA $GITHUB_SHA; running full scan."
 
   analyze:
-    needs: scan-guard
+    needs: [ scan-guard, java-lts ]
     if: needs.scan-guard.outputs.should_scan == 'true'
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
@@ -86,6 +90,7 @@ jobs:
           - language: java-kotlin
             build-mode: autobuild
     env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_sha || github.sha }}
     steps:
       - name: Verify exact protected-main candidate
@@ -145,32 +150,13 @@ jobs:
               json.dumps(identity, sort_keys=True), encoding="utf-8")
           PY
 
-      - name: Fetch exact maintenance Java selector
-        if: matrix.language == 'java-kotlin'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .maintenance-source
-          sparse-checkout: .java-version
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - name: Verify maintenance selector source
-        if: matrix.language == 'java-kotlin'
-        env:
-          MAINTENANCE_SHA: ${{ github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          test "$(git -C .maintenance-source rev-parse HEAD)" = "$MAINTENANCE_SHA"
-          test -s .maintenance-source/.java-version
-
       - name: Setup Java
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .maintenance-source/.java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3

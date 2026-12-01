@@ -1,0 +1,23 @@
+name: Starter E2E (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starter-e2e-manual-entry-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
+  evidence:
+    name: Starter E2E
+    needs: java-lts
+    uses: $/.github/workflows/starter-e2e.yml
+    with:
+      java_lts: ${{ needs.java-lts.outputs.major }}

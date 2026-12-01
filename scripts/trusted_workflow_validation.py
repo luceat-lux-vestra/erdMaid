@@ -18,7 +18,8 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 CODEQL_WORKFLOW = ".github/workflows/codeql.yml"
 CODEQL_INPUTS = frozenset({
     CODEQL_WORKFLOW,
-    ".java-version",
+    ".github/workflows/java-lts.yml",
+    ".java-version",  # historical removed input; never used at runtime
     "scripts/release_codeql_verdict.py",
     "scripts/release_codeql_gate.py",
     "scripts/trusted_workflow_validation.py",
@@ -48,6 +49,41 @@ def normalize_codeql_maintenance(source, *, candidate):
     only on the base side of this source comparison, never as a runtime fallback.
     """
     require(isinstance(source, str) and source, "missing complete CodeQL source")
+    resolver_call = (
+        "  java-lts:\n    uses: $/.github/workflows/java-lts.yml\n"
+        "    permissions: {}\n\n"
+    )
+    selected = "$" + "{{ needs.java-lts.outputs.major }}"
+    if "  java-lts:\n" in source:
+        require(source.count(resolver_call) == 1 and
+                source.count("uses: $/.github/workflows/java-lts.yml") == 1,
+                "CodeQL must call exact read-only LTS resolver")
+        needs = "  analyze:\n    needs: [ scan-guard, java-lts ]\n"
+        env = "    env:\n      JAVA_LTS_MAJOR: " + selected + "\n"
+        require(source.count(needs) == 1 and source.count(env) == 1,
+                "CodeQL must require resolver and bind the selected JVM")
+        java = re.compile(
+            r"(?m)^      - name: Setup Java\n"
+            r"(        if: [^\n]+\n)"
+            r"(        uses: actions/setup-java@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?\n)"
+            r"        with:\n"
+            r"          distribution: zulu\n"
+            r"          check-latest: true\n"
+            r"          java-version: " + re.escape(selected) + r"\n"
+        )
+        matches = list(java.finditer(source))
+        require(len(matches) == source.count("actions/setup-java@") == 1
+                and ".java-version" not in source, "CodeQL live LTS setup drift")
+        match = matches[0]
+        source = (source[:match.start()] + "      - name: Setup Java\n" + match[1] + match[2] +
+                  "        with:\n          distribution: zulu\n"
+                  "          java-version: <reviewed-current-lts>\n"
+                  "          check-latest: true\n" + source[match.end():])
+        source = source.replace(resolver_call, "").replace(needs, "  analyze:\n    needs: scan-guard\n")
+        source = source.replace(env, "    env:\n")
+        return PINNED_ACTION.sub(lambda m: m[1] + m[2] + "@<reviewed-immutable-pin>", source)
+    require(not candidate, "candidate CodeQL must use current LTS resolver")
+    # Historical exact-base source comparison only; never a runtime fallback.
     provisioning = re.compile(
         r"(?m)^      - name: Fetch exact maintenance Java selector\n"
         r"(?P<condition>        if: [^\n]+\n)"
@@ -81,7 +117,7 @@ def normalize_codeql_maintenance(source, *, candidate):
             "unsupported CodeQL Java setup contract")
     match = matches[0]
     sources = list(provisioning.finditer(source))
-    if candidate or sources:
+    if sources:
         require(len(sources) == 1 and sources[0].end() == match.start()
                 and sources[0]["condition"] == match[1]
                 and match[3] and match[4] == "          java-version-file: .maintenance-source/.java-version",
@@ -93,7 +129,7 @@ def normalize_codeql_maintenance(source, *, candidate):
         start = match.start()
     source = (source[:start] + "      - name: Setup Java\n" + match[1] + match[2] +
               "        with:\n          distribution: zulu\n"
-              "          java-version-file: .maintenance-source/.java-version\n"
+              "          java-version: <reviewed-current-lts>\n"
               "          check-latest: true\n" + source[match.end():])
     return PINNED_ACTION.sub(lambda m: m[1] + m[2] + "@<reviewed-immutable-pin>", source)
 
@@ -205,7 +241,8 @@ def self_test():
     pull = {"head": {"sha": sha}, "base": {"sha": base_sha}, "changed_files": 1}
     base_source = (
         "name: CodeQL\npermissions: {}\njobs:\n  analyze:\n"
-        "    permissions:\n      security-events: write\n    steps:\n"
+        "    needs: scan-guard\n    permissions:\n      security-events: write\n"
+        "    env:\n      EXPECTED_SHA: fixture\n    steps:\n"
         "      - name: Setup Java 25\n"
         "        if: matrix.language == 'java-kotlin'\n"
         "        uses: actions/setup-java@" + "a" * 40 + " # v6.3.0\n"
@@ -234,14 +271,21 @@ def self_test():
         '          test "$(git -C .maintenance-source rev-parse HEAD)" = "$MAINTENANCE_SHA"\n'
         "          test -s .maintenance-source/.java-version\n\n"
     )
-    head_source = base_source.replace("      - name: Setup Java 25\n", provision + "      - name: Setup Java\n").replace(
+    legacy_source = base_source.replace("      - name: Setup Java 25\n", provision + "      - name: Setup Java\n").replace(
         "          java-version: 25\n",
         "          check-latest: true\n          java-version-file: .maintenance-source/.java-version\n")
+    selected = "$" + "{{ needs.java-lts.outputs.major }}"
+    head_source = legacy_source.replace(provision, "").replace(
+        "jobs:\n", "jobs:\n  java-lts:\n    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n\n"
+    ).replace("    needs: scan-guard\n", "    needs: [ scan-guard, java-lts ]\n").replace(
+        "    env:\n", "    env:\n      JAVA_LTS_MAJOR: " + selected + "\n"
+    ).replace("java-version-file: .maintenance-source/.java-version", "java-version: " + selected)
     changed = [[{"filename": CODEQL_WORKFLOW, "status": "modified"}]]
+    assert classify(pull, changed, sha, base_sha, legacy_source, head_source)
     assert classify(pull, changed, sha, base_sha, base_source, head_source)
     assert classify(pull, changed, sha, base_sha, head_source,
                     head_source.replace("a" * 40, "c" * 40))
-    assert classify(pull, [[{"filename": ".java-version", "status": "modified"}]],
+    assert classify(pull, [[{"filename": ".github/workflows/java-lts.yml", "status": "modified"}]],
                     sha, base_sha, head_source, head_source)
     assert not classify(pull, [[{"filename": "README.md", "status": "modified"}]],
                         sha, base_sha, head_source, head_source)
@@ -267,12 +311,12 @@ def self_test():
             raise AssertionError("unsafe changed-file listing or source was accepted")
     for bad in (
         head_source.replace("check-latest: true", "check-latest: false"),
-        head_source.replace(".java-version", "other-version"),
+        head_source.replace("java-lts.yml", "other-version.yml"),
         head_source.replace("distribution: zulu", "distribution: temurin"),
-        head_source.replace("java-version-file: .maintenance-source/.java-version", "java-version: 99"),
-        head_source.replace("github.workflow_sha", "github.sha"),
-        head_source.replace("persist-credentials: false", "persist-credentials: true"),
-        head_source.replace("sparse-checkout-cone-mode: false", "sparse-checkout-cone-mode: true"),
+        head_source.replace("java-version: " + selected, "java-version: 99"),
+        head_source.replace("    needs: [ scan-guard, java-lts ]", "    needs: scan-guard"),
+        head_source.replace("    permissions: {}\n", "    permissions: write-all\n"),
+        head_source.replace("JAVA_LTS_MAJOR: " + selected, "JAVA_LTS_MAJOR: 99"),
         head_source.replace("security-events: write", "contents: write"),
         head_source.replace("languages: java-kotlin", "languages: actions"),
         head_source.replace("upload: always", "upload: never"),

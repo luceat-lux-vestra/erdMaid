@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
 
   codeql_preflight:
     name: Release CodeQL preflight
@@ -78,7 +82,7 @@ jobs:
             --sha "$candidate_sha" --tag "$RELEASE_TAG"
 
   publish:
-    needs: codeql_preflight
+    needs: [ codeql_preflight, java-lts ]
     name: Publish signed plugin
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -89,6 +93,7 @@ jobs:
       id-token: write
       attestations: write
     env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
       RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
     steps:
       - name: Fetch immutable release source
@@ -230,32 +235,13 @@ jobs:
       # GitHub Release is already public; the nonpublishing prerequisite job
       # protects only this workflow's downstream Marketplace automation.
 
-      - name: Fetch exact maintenance Java selector
-        if: ${{ steps.state.outputs.publish == 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .maintenance-source
-          sparse-checkout: .java-version
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - name: Verify maintenance selector source
-        if: ${{ steps.state.outputs.publish == 'true' }}
-        env:
-          MAINTENANCE_SHA: ${{ github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          test "$(git -C .maintenance-source rev-parse HEAD)" = "$MAINTENANCE_SHA"
-          test -s .maintenance-source/.java-version
-
       - name: Setup Java
         if: ${{ steps.state.outputs.publish == 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .maintenance-source/.java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
         if: ${{ steps.state.outputs.publish == 'true' }}

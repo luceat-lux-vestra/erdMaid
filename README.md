@@ -136,7 +136,7 @@ For local development builds, install the generated ZIP from `build/distribution
 - Plugin compatibility: `./gradlew verifyPlugin` plus the repository's pinned DataGrip verifier gate.
 - Development builds use a timestamp-based plugin version by default.
 - Production publication uses stable SemVer from a protected `vMAJOR.MINOR.PATCH` GitHub Release tag; `release.yml` derives the effective version from that tag, passes it through `-PbuildVersion=x.y.z`, and validates source/artifact identity before publication.
-- CI uses Java 25 for the IntelliJ Platform 2026.3 compile/test SDK; the 2026.2 Starter/Driver smoke target is retained separately.
+- CI resolves the latest Java LTS major at execution; setup-java selects the newest Zulu patch. For local builds, `selected_java="$(python3 scripts/select-java-lts.py)" && JAVA_HOME="$selected_java" ./gradlew --no-daemon check` selects a matching installed latest Temurin patch, failing closed if missing. The supported IntelliJ 2026.2/2026.3 consumer bytecode/API target remains independent.
 - Product/fidelity authority: [`docs/product-fidelity-contract.md`](docs/product-fidelity-contract.md).
 - Architecture-neutral falsification scenarios: [`docs/product-baseline-scenarios.yaml`](docs/product-baseline-scenarios.yaml).
 - Mermaid grammar evidence: [`docs/mermaid-grammar-evidence.md`](docs/mermaid-grammar-evidence.md).
