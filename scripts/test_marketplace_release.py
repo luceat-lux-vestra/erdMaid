@@ -39,13 +39,20 @@ class MarketplaceReleaseTest(unittest.TestCase):
         self.assertIn("name: CodeQL schedule guard", remainder)
         self.assertIn('if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then', remainder)
         self.assertIn(".head_sha == $sha", remainder)
-        self.assertIn("needs: scan-guard", remainder)
+        analyze = remainder.split("\n  analyze:\n", 1)[1]
+        self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", analyze),
+                         ["[ scan-guard, java-lts ]"])
+        self.assertEqual(remainder.count("    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n"), 1)
+        self.assertIn("java-version: ${{ needs.java-lts.outputs.major }}", analyze)
         self.assertIn("if: needs.scan-guard.outputs.should_scan == 'true'", remainder)
 
     def test_new_marketplace_publication_requires_codeql(self):
         prerequisite, publisher = self.workflow.split("\n  publish:\n", 1)
         self.assertIn("  codeql_preflight:", prerequisite)
-        self.assertIn("    needs: codeql_preflight", publisher)
+        self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", publisher),
+                         ["[ codeql_preflight, java-lts ]"])
+        self.assertEqual(prerequisite.count("    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n"), 1)
+        self.assertIn("java-version: ${{ needs.java-lts.outputs.major }}", publisher)
         self.assertIn("Run trusted exact-source CodeQL reuse/dispatch/join/wait", prerequisite)
         self.assertIn("Classify previously completed Marketplace recovery", prerequisite)
         self.assertIn("steps.recovery.outputs.publish == 'true'", prerequisite)

@@ -24,6 +24,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
 
   scope:
     name: Validation scope
@@ -102,7 +106,7 @@ jobs:
           host_api_evidence="$(jq -r '
             [.[][] | .filename, (.previous_filename // "")] as $paths
             | any($paths[];
-                . == ".java-version"
+                . == ".github/workflows/java-lts.yml"
                 or . == ".github/workflows/host-api-evidence.yml"
                 or . == "scripts/database_host_api_inventory.py"
                 or . == "scripts/test_database_host_api_inventory.py"
@@ -118,7 +122,7 @@ jobs:
           starter_e2e="$(jq -r '
             [.[][] | .filename, (.previous_filename // "")] as $paths
             | any($paths[];
-                . == ".java-version"
+                . == ".github/workflows/java-lts.yml"
                 or . == "build.gradle.kts"
                 or . == ".github/workflows/starter-e2e.yml"
                 or startswith("src/integrationTest/")
@@ -130,12 +134,14 @@ jobs:
   # Compile the plugin and publish the packaged distribution as an artifact.
   build:
     name: Build
-    needs: [ scope ]
+    needs: [ scope, java-lts ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       actions: read # Needed to inspect the canonical exact-SHA Build workflow run.
       contents: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
       - name: Documentation-only fast path
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
@@ -228,7 +234,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
@@ -261,12 +267,14 @@ jobs:
   # Authoritative test gate.
   test:
     name: Test
-    needs: [ scope, build ]
+    needs: [ scope, build, java-lts ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       actions: read # Needed to inspect the canonical exact-SHA Build workflow run.
       contents: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
       - name: Documentation-only fast path
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
@@ -359,7 +367,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
@@ -433,11 +441,13 @@ jobs:
   # scopes only the repository's existing documentation-only fast path.
   inspect:
     name: Inspect code
-    needs: [ scope ]
+    needs: [ scope, java-lts ]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
       - name: Documentation-only fast path
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
@@ -455,7 +465,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Qodana - Code Inspection
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -505,11 +515,13 @@ jobs:
   # verifier. Every target must pass against the same immutable plugin ZIP.
   verify:
     name: Verify plugin
-    needs: [ scope ]
+    needs: [ scope, java-lts ]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
       - name: Documentation-only fast path
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
@@ -528,7 +540,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
@@ -687,13 +699,16 @@ jobs:
       - name: Run actionlint
         run: |
           set -euo pipefail
-          ./actionlint -color
+          python3 scripts/check-actionlint-semantics.py ./actionlint
 
       - name: Check required workflow contexts
         run: python3 scripts/check-workflow-policy.py
 
       - name: Check workflow policy fixtures
         run: python3 scripts/test-workflow-policy.py
+
+      - name: Check latest LTS local selection fixtures
+        run: python3 scripts/select-java-lts.py --self-test
 
       - name: Check Qodana SARIF fail-closed fixtures
         run: python3 .github/scripts/check-qodana-sarif.py --self-test
@@ -903,12 +918,15 @@ jobs:
 
 
   dependencySubmissionValidation:
+    needs: java-lts
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
       - name: Fetch exact validation source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -949,7 +967,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Generate untrusted PR packaged-runtime dependency graph without submission
         if: ${{ steps.dependency-scope.outputs.required == 'true' }}
@@ -988,15 +1006,19 @@ jobs:
 
   hostApiEvidence:
     name: Host API Evidence
-    needs: [ scope ]
+    needs: [ scope, java-lts ]
     if: ${{ needs.scope.outputs.host_api_evidence == 'true' }}
-    uses: ./.github/workflows/host-api-evidence.yml # zizmor: ignore[self-repository] actionlint compatibility suppression for GitHub's newer $/ self-repository syntax.
+    uses: $/.github/workflows/host-api-evidence.yml
+    with:
+      java_lts: ${{ needs.java-lts.outputs.major }}
 
   starterE2E:
     name: Starter E2E
-    needs: [ scope ]
+    needs: [ scope, java-lts ]
     if: ${{ needs.scope.outputs.starter_e2e == 'true' }}
-    uses: ./.github/workflows/starter-e2e.yml # zizmor: ignore[self-repository] actionlint compatibility suppression for GitHub's newer $/ self-repository syntax.
+    uses: $/.github/workflows/starter-e2e.yml
+    with:
+      java_lts: ${{ needs.java-lts.outputs.major }}
 
 
   mergeGate:

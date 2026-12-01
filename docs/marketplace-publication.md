@@ -50,11 +50,10 @@ removed.
 Routine PR and `main` push CodeQL scans remain disabled. Full Actions and Java/Kotlin
 CodeQL scans continue on Wednesday's scheduled protected-main run and through
 `workflow_dispatch` with an **exact 40-character commit SHA from protected-main
-history**, including trusted historical release-tag commits. The maintenance JDK is
-selected from the native `.java-version` file at the exact active workflow revision,
-not from the historical candidate checkout. This keeps a single maintained version
-source without requiring historical tags to contain newly introduced files. The
-analyzed or released source SHA, ancestry, scan and publication gates are unchanged.
+history**, including trusted historical release-tag commits. The maintenance JDK resolves from live official Adoptium LTS metadata once
+at the active workflow revision; setup-java selects the latest Zulu patch.
+No static selector or historical numeric fallback is required. The analyzed
+or released source SHA, ancestry, scan and publication gates are unchanged.
 Regular required PR
 Build/Test/IDEA+DataGrip/Workflow Static Analysis/Dependency Review gates are unchanged.
 

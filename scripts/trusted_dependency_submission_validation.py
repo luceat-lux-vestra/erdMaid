@@ -25,7 +25,7 @@ RUNTIME_SCOPE_ENV_LINE = (
 )
 
 RELEVANT_PATHS = frozenset({
-    ".java-version",
+    ".github/workflows/java-lts.yml",
     "build.gradle.kts",
     "settings.gradle.kts",
     "gradle.properties",
@@ -132,6 +132,19 @@ def check_contract(production: str, pr_workflow: str) -> None:
             "production publisher must not restore aggregate build-tool coordinate checks")
 
     job = extract_job(pr_workflow, "dependencySubmissionValidation")
+    selected = "$" + "{{ needs.java-lts.outputs.major }}"
+    for workflow, java_job in ((production, extract_job(production, "submitGraph")),
+                               (pr_workflow, job)):
+        require(extract_job(workflow, "java-lts").strip() ==
+                "uses: $/.github/workflows/java-lts.yml\n    permissions: {}",
+                "dependency graph must call exact read-only LTS resolver")
+        require(re.findall(r"(?m)^    needs: (.+)$", java_job) == ["java-lts"]
+                and re.findall(r"(?m)^      JAVA_LTS_MAJOR: (.+)$", java_job) == [selected]
+                and re.findall(r"(?m)^          java-version: (.+)$", java_job) == [selected]
+                and re.findall(r"(?m)^          check-latest: (.+)$", java_job) == ["true"]
+                and re.findall(r"(?m)^          distribution: (.+)$", java_job) == ["zulu"]
+                and "java-version-file:" not in java_job,
+                "dependency graph must follow selected latest LTS and patch")
     require("    permissions:\n      contents: read\n      pull-requests: read\n" in job,
             "PR dependency adapter permissions must be explicitly read-only")
     require(re.search(r"^\s+\S+:\s*write(?:\s+#.*)?$", job, re.MULTILINE) is None,
@@ -325,11 +338,14 @@ def self_test() -> None:
                 "unsafe changed-file classification was accepted"
             )
 
+    lts_call = "  java-lts:\n    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n\n"
+    lts_env = "    needs: java-lts\n    env:\n      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}\n"
+    lts_setup = "        with:\n          distribution: zulu\n          check-latest: true\n          java-version: ${{ needs.java-lts.outputs.major }}\n"
     prod = (
-        "on:\n  push:\npermissions: {}\njobs:\n  submitGraph:\n"
+        "on:\n  push:\npermissions: {}\njobs:\n" + lts_call + "  submitGraph:\n" + lts_env +
         "    permissions:\n      contents: write\n    steps:\n"
         "      - uses: actions/checkout@" + "1" * 40 + "\n"
-        "      - uses: actions/setup-java@" + "2" * 40 + "\n"
+        "      - uses: actions/setup-java@" + "2" * 40 + "\n" + lts_setup +
         "      - uses: gradle/actions/dependency-submission@" + "3" * 40 + "\n"
         "        env:\n          " + RUNTIME_SCOPE_ENV_LINE + "\n"
         "        with:\n          cache-read-only: true\n"
@@ -340,7 +356,7 @@ def self_test() -> None:
         "verify-main --dir dependency-graph-reports --head \"$GITHUB_SHA\"\n"
     )
     pr = (
-        "jobs:\n  dependencySubmissionValidation:\n"
+        "jobs:\n" + lts_call + "  dependencySubmissionValidation:\n" + lts_env +
         "    permissions:\n      contents: read\n      pull-requests: read\n"
         "    steps:\n"
         "      - uses: actions/checkout@" + "1" * 40 + "\n"
@@ -348,7 +364,7 @@ def self_test() -> None:
         "          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
         "          ref: ${{ github.event.pull_request.head.sha }}\n"
         "          persist-credentials: false\n"
-        "      - uses: actions/setup-java@" + "2" * 40 + "\n"
+        "      - uses: actions/setup-java@" + "2" * 40 + "\n" + lts_setup +
         "      - uses: gradle/actions/dependency-submission@" + "3" * 40 + "\n"
         "        env:\n          " + RUNTIME_SCOPE_ENV_LINE + "\n"
         "        with:\n          cache-read-only: true\n"
@@ -360,6 +376,9 @@ def self_test() -> None:
     check_contract(prod, pr)
 
     for mutated in (
+        pr.replace("java-version: ${{ needs.java-lts.outputs.major }}", "java-version: 25"),
+        pr.replace("    needs: java-lts\n", ""),
+        pr.replace("    permissions: {}\n", "    permissions: write-all\n"),
         pr.replace(
             "dependency-graph: generate-and-upload",
             "dependency-graph: generate-and-submit",

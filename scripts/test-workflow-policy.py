@@ -23,7 +23,7 @@ def run(root):
 def copy_tree(destination):
     shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(destination, ".github"))
     shutil.copy2(os.path.join(ROOT, "qodana.yml"), os.path.join(destination, "qodana.yml"))
-    shutil.copy2(os.path.join(ROOT, ".java-version"), os.path.join(destination, ".java-version"))
+    shutil.copy2(os.path.join(ROOT, "gradle.properties"), os.path.join(destination, "gradle.properties"))
 
 
 def expect_failure(name, mutate, token):
@@ -127,7 +127,7 @@ def check_gradle_seed_input_paths(root):
     expected = [
         ".github/workflows/gradle-cache-seed.yml",
         "build.gradle.kts", "settings.gradle.kts",
-        "gradle.properties", ".java-version", "gradle/**",
+        "gradle.properties", ".github/workflows/java-lts.yml", "gradle/**",
     ]
     if paths != expected:
         raise AssertionError(f"cache seed input path drift: {paths!r} != {expected!r}")
@@ -388,7 +388,7 @@ def main():
         "non-reusable job without timeout",
         lambda root: replace(
             os.path.join(root, ".github/workflows/build.yml"),
-            "    uses: ./.github/workflows/host-api-evidence.yml # zizmor: ignore[self-repository] actionlint compatibility suppression for GitHub's newer $/ self-repository syntax.\n",
+            "    uses: $/.github/workflows/host-api-evidence.yml\n",
             "    runs-on: ubuntu-latest\n",
         ),
         "has no timeout-minutes",
@@ -441,13 +441,13 @@ def main():
         "Java latest patch disabled",
         lambda root: replace(os.path.join(root, ".github/workflows/codeql.yml"),
                              "check-latest: true", "check-latest: false"),
-        "Java lifecycle file/patch policy drift",
+        "Java lifecycle resolver/patch policy drift",
     )
     expect_failure(
-        "Java runtime bypasses version file",
+        "Java runtime bypasses live resolver",
         lambda root: replace(os.path.join(root, ".github/workflows/host-api-evidence.yml"),
-                             "java-version-file: .java-version", "java-version: 99"),
-        "Java lifecycle file/patch policy drift",
+                             "java-version: ${{ inputs.java_lts }}", "java-version: 99"),
+        "Java lifecycle resolver/patch policy drift",
     )
     expect_failure(
         "Java workflow missing from ownership scope",
@@ -462,16 +462,39 @@ def main():
         "ARM64 lifecycle label drift",
     )
     expect_failure(
-        "invalid Java version file",
-        lambda root: replace_regex(os.path.join(root, ".java-version"),
-                                   r"^[0-9]+$", "latest"),
-        "Java lifecycle selector file must contain one literal major",
+        "static Java file restored",
+        lambda root: open(os.path.join(root, ".java-version"), "w", encoding="utf-8").write("25\n"),
+        "Java lifecycle must use the canonical live resolver",
     )
     expect_failure(
-        "historical Qodana scan reads old candidate instead of active maintenance selector",
+        "resolver tampered",
+        lambda root: replace(os.path.join(root, ".github/workflows/java-lts.yml"),
+                             "timeout-minutes: 2", "timeout-minutes: 3"),
+        "Java lifecycle canonical resolver identity drift",
+    )
+    expect_failure(
+        "historical Qodana uses candidate selector",
         lambda root: replace(os.path.join(root, ".github/workflows/qodana-full.yml"),
-                             "java-version-file: .java-version", "java-version-file: .qodana-source/.java-version"),
-        "Java lifecycle file/patch policy drift",
+                             "java-version: ${{ needs.java-lts.outputs.major }}", "java-version-file: .qodana-source/.java-version"),
+        "Java lifecycle resolver/patch policy drift",
+    )
+    expect_failure(
+        "Starter forwarding replaced with static version",
+        lambda root: replace(os.path.join(root, ".github/workflows/starter-e2e-dispatch.yml"),
+                             "java_lts: ${{ needs.java-lts.outputs.major }}", "java_lts: '25'"),
+        "Java lifecycle forwarded input drift",
+    )
+    expect_failure(
+        "resolver permission widened",
+        lambda root: replace(os.path.join(root, ".github/workflows/starter-e2e-dispatch.yml"),
+                             "    permissions: {}", "    permissions: write-all"),
+        "Java lifecycle exact resolver call drift",
+    )
+    expect_failure(
+        "Qodana target diverges from supported IDE class target",
+        lambda root: replace(os.path.join(root, "qodana.yml"),
+                             'projectJDK: "25"', 'projectJDK: "29"'),
+        "plugin Java target compatibility authority drift",
     )
     expect_failure(
         "actionlint adapter differs from owner",

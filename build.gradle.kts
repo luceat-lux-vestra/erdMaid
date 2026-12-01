@@ -1,4 +1,6 @@
+import java.io.DataInputStream
 import java.time.LocalDateTime
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.time.format.DateTimeFormatter
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.jetbrains.changelog.Changelog
@@ -24,9 +26,55 @@ val buildTimestampVersion: String = LocalDateTime.now().format(DateTimeFormatter
 val resolvedPluginVersion = providers.gradleProperty("buildVersion").orElse(buildTimestampVersion)
 version = resolvedPluginVersion.get()
 
-// Native maintenance selector shared by CI and the Starter JVM.
-val maintenanceJavaLanguageVersion = providers.fileContents(layout.projectDirectory.file(".java-version"))
-    .asText.map { JavaLanguageVersion.of(it.trim().toInt()) }
+// The build JDK follows the selected CI LTS (the Gradle daemon runs on it).
+// The plugin bytecode/API target is independently constrained by the oldest
+// supported IntelliJ Platform, not by the newest JDK installed on a runner.
+val pluginJavaRelease = providers.gradleProperty("pluginJavaRelease").map(String::toInt).get()
+val actualBuildJava = JavaVersion.current().majorVersion.toInt()
+val resolvedBuildJava = providers.environmentVariable("JAVA_LTS_MAJOR").orNull?.toInt() ?: actualBuildJava
+check(actualBuildJava == resolvedBuildJava && resolvedBuildJava >= pluginJavaRelease) {
+    "Gradle JVM $actualBuildJava does not satisfy selected build JDK $resolvedBuildJava and plugin target $pluginJavaRelease"
+}
+logger.lifecycle("Java build JDK: $resolvedBuildJava; IntelliJ plugin target: $pluginJavaRelease")
+kotlin {
+    jvmToolchain(resolvedBuildJava)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.fromTarget(pluginJavaRelease.toString()))
+        freeCompilerArgs.add("-Xjdk-release=$pluginJavaRelease")
+    }
+}
+tasks.withType<JavaCompile>().configureEach {
+    sourceCompatibility = pluginJavaRelease.toString()
+    targetCompatibility = pluginJavaRelease.toString()
+    options.release.set(pluginJavaRelease)
+}
+
+// Check real compiler output independently of compiler configuration.
+val verifyPluginBytecodeTarget = tasks.register("verifyPluginBytecodeTarget") {
+    group = "verification"
+    description = "Reject main plugin class files newer than the supported IDE JVM"
+    dependsOn(tasks.named("classes"))
+    val classes = sourceSets.named("main").map { it.output.classesDirs }
+    inputs.files(classes)
+    inputs.property("pluginJavaRelease", pluginJavaRelease)
+    doLast {
+        val classFiles = classes.get().asFileTree.matching { include("**/*.class") }.files
+        check(classFiles.isNotEmpty()) { "No main plugin class files to verify" }
+        val maximumMajor = pluginJavaRelease + 44
+        classFiles.forEach { file ->
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                check(input.readInt() == 0xCAFEBABE.toInt()) { "Invalid JVM class file: $file" }
+                val minor = input.readUnsignedShort()
+                val major = input.readUnsignedShort()
+                check(major <= maximumMajor && minor != 65535) {
+                    "Class $file requires unsupported JVM class version $major.$minor (max $maximumMajor)"
+                }
+            }
+        }
+        logger.lifecycle("Verified ${classFiles.size} main plugin classes for JVM target $pluginJavaRelease")
+    }
+}
+tasks.named("buildPlugin").configure { dependsOn(verifyPluginBytecodeTarget) }
 
 // Starter/Driver follows the maintained 2026.3 IntelliJ Platform dependency.
 // Keep process-level evidence on the same released platform as compile/test and Host API gates.
@@ -182,7 +230,7 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
         testClassesDirs = integrationTestSourceSet.output.classesDirs
         classpath = integrationTestSourceSet.runtimeClasspath
         javaLauncher = javaToolchains.launcherFor {
-            languageVersion.set(maintenanceJavaLanguageVersion)
+            languageVersion.set(JavaLanguageVersion.of(resolvedBuildJava))
         }
         // Starter 263 touches JDK-internal BasicFileAttributesHolder while unpacking the IDE.
         jvmArgs("--add-exports=java.base/sun.nio.fs=ALL-UNNAMED")
@@ -201,7 +249,7 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
 // Keep the ordinary required Test gate headless, but require the live-process
 // test sources to compile so Starter/Driver API drift cannot silently rot.
 tasks.named("check") {
-    dependsOn("compileIntegrationTestKotlin", verifyStarterSecurityGraph)
+    dependsOn("compileIntegrationTestKotlin", verifyStarterSecurityGraph, verifyPluginBytecodeTarget)
 }
 
 // Configure IntelliJ Platform Gradle Plugin - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-extension.html

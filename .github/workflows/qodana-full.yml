@@ -25,6 +25,10 @@ concurrency:
 permissions: {}
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
   scan-guard:
     name: Qodana schedule guard
     runs-on: ubuntu-26.04-arm
@@ -86,7 +90,7 @@ jobs:
           echo "No reusable full Qodana evidence exists for protected main SHA $GITHUB_SHA; running full scan."
 
   full-scan:
-    needs: scan-guard
+    needs: [ scan-guard, java-lts ]
     if: needs.scan-guard.outputs.should_scan == 'true'
     name: Qodana full scan
     runs-on: ubuntu-26.04-arm
@@ -94,6 +98,7 @@ jobs:
     permissions:
       contents: read
     env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_sha || github.sha }}
     steps:
       - name: Checkout exact trusted workflow policy
@@ -110,7 +115,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$MAINTENANCE_SHA"
-          test -s .java-version
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Trusted Qodana workflow must execute from protected main."
             exit 1
@@ -149,7 +153,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Qodana - Full Code Inspection
         uses: JetBrains/qodana-action@13e3acbbaeb2cbfc37893b98e74594985edf42eb # v2026.2.4

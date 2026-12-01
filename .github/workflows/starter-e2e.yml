@@ -2,7 +2,10 @@ name: Starter E2E
 
 on:
   workflow_call:
-  workflow_dispatch:
+    inputs:
+      java_lts:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,6 +22,7 @@ jobs:
     permissions:
       contents: read
     env:
+      JAVA_LTS_MAJOR: ${{ inputs.java_lts }}
       # Both Gradle invocations must address the same distribution archive. The default
       # timestamp version changes per Gradle process and would invalidate artifact identity.
       ORG_GRADLE_PROJECT_buildVersion: 0.0.0-e2e-${{ github.event.pull_request.head.sha || github.sha }}
@@ -34,7 +38,7 @@ jobs:
         with:
           distribution: zulu
           check-latest: true
-          java-version-file: .java-version
+          java-version: ${{ inputs.java_lts }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1

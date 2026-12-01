@@ -2,6 +2,7 @@
 """Fail-closed checks for erdMaid's required and staged workflow contexts."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -104,8 +105,8 @@ def check_entries(root, entries, classification):
             inspect_needs = re.search(r"^    needs:\s*\[([^]]+)\]\s*$", inspect, re.MULTILINE)
             if inspect_needs is None or {
                 item.strip() for item in inspect_needs.group(1).split(",") if item.strip()
-            } != {"scope"}:
-                raise ValueError("Inspect code must depend only on trusted Validation scope")
+            } != {"scope", "java-lts"}:
+                raise ValueError("Inspect code must depend on trusted Validation scope and latest LTS")
             qodana_pin = re.search(
                 r"^\s*uses:\s*JetBrains/qodana-action@[0-9a-f]{40}\s+#\s+v[0-9A-Za-z][0-9A-Za-z._-]*\s*$",
                 inspect,
@@ -161,16 +162,16 @@ def check_workflow_security(root):
         for line in text.splitlines():
             if re.search(r"\buses:\s*", line):
                 ref = line.split("uses:", 1)[1].split("#", 1)[0].strip()
-                if ref.startswith("./"):
+                if ref.startswith("./") or ref in LOCAL_LTS_CALLS:
                     continue
                 if not SHA.search(ref):
                     raise ValueError(f"{os.path.basename(path)} contains mutable action ref {ref!r}")
         jobs = read_jobs(text)
         for job_id, job in jobs.items():
-            reusable_call = re.search(r"^    uses:\s*\./", job, re.MULTILINE) is not None
+            reusable_call = re.search(r"^    uses:\s*(?:\./|\$/)", job, re.MULTILINE) is not None
             if not reusable_call and not re.search(r"^    timeout-minutes:\s*[1-9][0-9]*\s*$", job, re.MULTILINE):
                 raise ValueError(f"{os.path.basename(path)}:{job_id} has no timeout-minutes")
-        if not re.search(r"^concurrency:\s*$", text, re.MULTILINE):
+        if os.path.basename(path) != "java-lts.yml" and not re.search(r"^concurrency:\s*$", text, re.MULTILINE):
             raise ValueError(f"{os.path.basename(path)} has no concurrency control")
 
 def check_qodana_config_authority(root):
@@ -219,33 +220,64 @@ def check_native_gradle_validation(root):
             raise ValueError(f"{name} masks Gradle validation failure")
 
 
+RESOLVER = ".github/workflows/java-lts.yml"
+RESOLVER_BLOB = "00f2397d37f525d56e73bf16a537f9b6df02af60"
+DIRECT_LTS = "$" + "{{ needs.java-lts.outputs.major }}"
+FORWARDED_LTS = "$" + "{{ inputs.java_lts }}"
+RESOLVER_CALL = "  java-lts:\n    uses: $/" + RESOLVER + "\n    permissions: {}"
+PURE_WORKFLOWS = {
+    ".github/workflows/host-api-evidence.yml",
+    ".github/workflows/starter-e2e.yml",
+}
+LOCAL_LTS_CALLS = {"$/" + p for p in PURE_WORKFLOWS | {RESOLVER}}
+
+
+def direct_needs(job):
+    match = re.findall(r"(?m)^    needs: (.+)$", job)
+    if len(match) != 1:
+        return set()
+    return {value.strip() for value in match[0].strip("[] ").split(",")}
+
+
 def check_dependency_lifecycle(root):
-    """Verify native selector consumers and ownership; upstream resolution belongs to EG."""
+    """Verify exact canonical LTS resolver and direct/forwarded consumers."""
     with open(os.path.join(root, ".github", "dependency-update-policy.json"), encoding="utf-8") as handle:
         entries = json.load(handle)["entries"]
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         raise ValueError("invalid dependency lifecycle registry")
     by_id = {entry.get("id"): entry for entry in entries}
-    if len(by_id) != len(entries) or not {"java-lts-major", "github-hosted-linux-arm64"} <= by_id.keys():
+    if len(by_id) != len(entries) or not {"java-lts-major", "github-hosted-linux-arm64",
+                                        "java-lts-metadata-runner", "plugin-java-target"} <= by_id.keys():
         raise ValueError("dependency lifecycle ownership missing or duplicated")
     java, arm = by_id["java-lts-major"], by_id["github-hosted-linux-arm64"]
-    for entry in (java, arm):
-        if entry.get("strategy") != "UPDATE_PR" or not all(
+    for entry, strategy in ((java, "CHANNEL"), (arm, "UPDATE_PR"),
+                            (by_id["java-lts-metadata-runner"], "CHANNEL"),
+                            (by_id["plugin-java-target"], "REVIEWED_FREEZE")):
+        if entry.get("strategy") != strategy or not all(
             isinstance(entry.get(key), str) and entry[key].strip()
             for key in ("authority", "mechanism", "owner", "validation")
         ):
             raise ValueError("dependency lifecycle ownership evidence incomplete")
-    selector = java.get("provenance", {}).get("selector_file")
-    if selector != ".java-version" or java.get("source") != selector:
-        raise ValueError("Java lifecycle must use the native tracked version file")
-    with open(os.path.join(root, selector), encoding="utf-8") as handle:
-        if not re.fullmatch(r"[1-9][0-9]*\n?", handle.read()):
-            raise ValueError("Java lifecycle selector file must contain one literal major")
+    if (java.get("source") != RESOLVER
+            or java.get("authority") != "https://api.adoptium.net/v3/info/available_releases"
+            or java.get("provenance") != {"resolver": "adoptium-lts/v1", "resolver_path": RESOLVER}
+            or os.path.exists(os.path.join(root, ".java-version"))):
+        raise ValueError("Java lifecycle must use the canonical live resolver, not a static file")
+    with open(os.path.join(root, RESOLVER), "rb") as handle:
+        blob = handle.read()
+    if hashlib.sha1(b"blob " + str(len(blob)).encode() + b"\0" + blob).hexdigest() != RESOLVER_BLOB:
+        raise ValueError("Java lifecycle canonical resolver identity drift")
+    metadata = by_id["java-lts-metadata-runner"]
+    if (metadata.get("source") != RESOLVER or metadata.get("source_paths") != [RESOLVER]
+            or metadata.get("provenance") != {"label": "ubuntu-latest"}):
+        raise ValueError("Java lifecycle metadata runner drift")
     label = arm.get("provenance", {}).get("label")
     if not isinstance(label, str) or not re.fullmatch(r"ubuntu-\d{2}[.]\d{2}-arm", label):
         raise ValueError("ARM64 lifecycle selector must be an explicit hosted label")
 
-    observed_java, observed_arm = {selector}, set()
+    observed_java, observed_arm = {RESOLVER}, set()
+    forwarded = set()
+    checked_total = 0
     workflow_dir = os.path.join(root, ".github", "workflows")
     for name in sorted(os.listdir(workflow_dir)):
         if not name.endswith((".yml", ".yaml")):
@@ -253,45 +285,76 @@ def check_dependency_lifecycle(root):
         path = ".github/workflows/" + name
         with open(os.path.join(root, path), encoding="utf-8") as handle:
             text = handle.read()
+        jobs = read_jobs(text)
+        pure = path in PURE_WORKFLOWS
+        if pure and ("  workflow_call:\n    inputs:\n      java_lts:\n        required: true\n        type: string\n" not in text
+                     or re.search(r"(?m)^  (?:workflow_dispatch|pull_request|push|schedule):", text)):
+            raise ValueError(f"{path}: Java lifecycle reusable input must be required and pure")
         checked_java = 0
-        for job in read_jobs(text).values():
-            checkout = None
-            maintenance_checkout = None
+        forwarded_here = 0
+        for job_id, job in jobs.items():
+            if re.search(r"(?m)^    uses: \$/[.]github/workflows/(?:host-api-evidence|starter-e2e)[.]yml$", job):
+                target = re.findall(r"(?m)^    uses: \$/([.]github/workflows/[^ ]+[.]yml)$", job)
+                if (pure or len(target) != 1 or target[0] not in PURE_WORKFLOWS
+                        or "java-lts" not in direct_needs(job)
+                        or re.findall(r"(?m)^      java_lts: (.+)$", job) != [DIRECT_LTS]):
+                    raise ValueError(f"{path}: Java lifecycle forwarded input drift")
+                forwarded.add((path, target[0]))
+                forwarded_here += 1
             for step in re.split(r"(?m)^      - ", job)[1:]:
-                action = re.search(r"(?m)^(?:        )?uses: (actions/[^@\s]+)@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?$", step)
-                if not action:
+                if not re.search(r"(?m)^(?:        )?uses: actions/setup-java@[0-9a-f]{40}(?:[ \t]+#[^\n]*)?$", step):
                     continue
-                if action[1] == "actions/checkout":
-                    destination = re.findall(r"(?m)^          path: ([^\s#]+)$", step)
-                    checkout = destination[0] if len(destination) == 1 else "." if not destination else None
-                    if re.findall(r"(?m)^          ref: (.+)$", step) == ["${{ github.workflow_sha }}"]:
-                        if maintenance_checkout is not None:
-                            raise ValueError(f"{path}: ambiguous maintenance source checkout")
-                        maintenance_checkout = checkout
-                elif action[1] == "actions/setup-java":
-                    checked_java += 1
-                    checkout = maintenance_checkout if maintenance_checkout is not None else checkout
-                    if checkout is None or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", checkout) or ".." in checkout.split("/"):
-                        raise ValueError(f"{path}: unsupported checkout destination")
-                    expected = os.path.normpath(os.path.join(checkout, selector))
-                    files = re.findall(r"(?m)^          java-version-file: ([^\s#]+)$", step)
-                    if (files != [expected]
-                            or re.search(r"(?m)^          java-version:", step)
-                            or re.findall(r"(?m)^          check-latest: (.+)$", step) != ["true"]):
-                        raise ValueError(f"{path}: Java lifecycle file/patch policy drift")
-                    observed_java.add(path)
+                checked_java += 1
+                expected = FORWARDED_LTS if pure else DIRECT_LTS
+                if (re.findall(r"(?m)^          java-version: (.+)$", step) != [expected]
+                        or re.search(r"(?m)^          java-version-file:", step)
+                        or re.findall(r"(?m)^          distribution: (.+)$", step) != ["zulu"]
+                        or re.findall(r"(?m)^          check-latest: (.+)$", step) != ["true"]
+                        or re.findall(r"(?m)^      JAVA_LTS_MAJOR: (.+)$", job) != [expected]
+                        or (not pure and "java-lts" not in direct_needs(job))
+                        or re.search(r"(?m)^    continue-on-error:", job)
+                        or re.search(r"(?m)^        continue-on-error:", step)
+                        or re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
+                        or re.search(r"(?m)^        if:.*\b(?:always|failure|cancelled)\s*\(", step)):
+                    raise ValueError(f"{path}: Java lifecycle resolver/patch policy drift")
         if checked_java != text.count("actions/setup-java@"):
             raise ValueError(f"{path}: unsupported Java lifecycle declaration")
+        checked_total += checked_java
+        if checked_java or forwarded_here:
+            observed_java.add(path)
+            if not pure and (jobs.get("java-lts", "").strip() != RESOLVER_CALL.strip()
+                             or text.count("uses: $/" + RESOLVER) != 1):
+                raise ValueError(f"{path}: Java lifecycle exact resolver call drift")
+            if pure and "java-lts" in jobs:
+                raise ValueError(f"{path}: Java lifecycle duplicate resolver in reusable workflow")
+        elif "java-lts" in jobs:
+            raise ValueError(f"{path}: Java lifecycle orphan resolver")
         arm_labels = re.findall(r"(?m)^    runs-on: (ubuntu-\d{2}[.]\d{2}-arm)[ \t]*$", text)
         if len(arm_labels) != len(re.findall(r"ubuntu-\d{2}[.]\d{2}-arm\b", text)) or any(v != label for v in arm_labels):
             raise ValueError(f"{path}: ARM64 lifecycle label drift or unsupported declaration")
         if arm_labels:
             observed_arm.add(path)
+    expected_forwarded = {
+        (".github/workflows/build.yml", ".github/workflows/host-api-evidence.yml"),
+        (".github/workflows/build.yml", ".github/workflows/starter-e2e.yml"),
+        (".github/workflows/starter-e2e-dispatch.yml", ".github/workflows/starter-e2e.yml"),
+    }
+    if checked_total != 14 or forwarded != expected_forwarded:
+        raise ValueError("Java lifecycle consumer inventory/forwarding drift")
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
         if (not isinstance(paths, list) or len(paths) != len(set(paths))
                 or set(paths) != observed or entry.get("source") not in observed):
             raise ValueError(f"{kind} lifecycle ownership scope differs from actual workflows")
+    with open(os.path.join(root, "gradle.properties"), encoding="utf-8") as handle:
+        releases = re.findall(r"(?m)^pluginJavaRelease\s*=\s*([1-9][0-9]*)\s*$", handle.read())
+    with open(os.path.join(root, "qodana.yml"), encoding="utf-8") as handle:
+        qodana = re.findall(r'(?m)^projectJDK: "([1-9][0-9]*)"$', handle.read())
+    target = by_id["plugin-java-target"]
+    if (len(releases) != 1 or releases != qodana
+            or target.get("provenance") != {"property": "pluginJavaRelease", "platform_since_build": "262"}
+            or target.get("revisit", {}).get("constraint") != "EVIDENCE"):
+        raise ValueError("plugin Java target compatibility authority drift")
 
     adapter = os.path.join(root, ".github", "actionlint.yaml")
     if os.path.isfile(adapter):
