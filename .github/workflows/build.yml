@@ -469,7 +469,7 @@ jobs:
 
       - name: Qodana - Code Inspection
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
-        uses: JetBrains/qodana-action@13e3acbbaeb2cbfc37893b98e74594985edf42eb # v2026.2.4
+        uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1
         with:
           args: --project-dir . --repository-root . --clear-cache
           use-caches: false
@@ -781,7 +781,7 @@ jobs:
 
       - name: Initialize PR-only CodeQL runtime
         if: steps.codeql-fixture-scope.outputs.required == 'true'
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: actions
           build-mode: none
@@ -789,7 +789,7 @@ jobs:
       - name: Analyze PR-only CodeQL runtime without upload
         id: codeql-runtime-analyze
         if: steps.codeql-fixture-scope.outputs.required == 'true'
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:actions"
           upload: never
@@ -838,7 +838,7 @@ jobs:
             --dir "$RUNNER_TEMP/pr-codeql-fixture-downloaded" --head "$EXPECTED_HEAD"
 
       - name: Run zizmor
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .github/workflows
           persona: regular
@@ -889,7 +889,7 @@ jobs:
       - name: Prove zizmor negative control
         id: zizmor-negative
         continue-on-error: true
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: ${{ steps.workflow-security-negative.outputs.zizmor_fixture }}
           persona: regular
