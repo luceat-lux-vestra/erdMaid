@@ -1,8 +1,8 @@
 # Portable Agent Execution and Engineering Integrity
 
 - **Policy ID:** EG-AI-001
-- **Owner:** erdMaid #259
-- **Adoption provenance:** `engineering-governance/main@46e45199082c7fc61368bc8162fb6814de2a83a5` (EG #39). No external runtime dependency.
+- **Owner:** erdMaid #269 (prior adoption: #259)
+- **Adoption provenance:** `engineering-governance/main@05d59afbb13e69f2207171c8d296c97aba40d191` (EG PR #43); portable policy blobs unchanged at central `ea581a907717a8044960527fd1a5a99ccc22dfc9`. Provenance only; no external runtime dependency.
 - **Authority:** This repository-local policy governs execution in erdMaid.
 
 This policy establishes a tool-agnostic baseline for ChatGPT, OMP, local language
@@ -20,14 +20,26 @@ applies to an agent's behavior, not only to the text of a prompt or a specific U
   and local project instructions. A prior checkpoint or memory is not
   authoritative evidence that a mutation succeeded.
 - Existing policy, implementation and configuration are observed state, not a
-  veto on the authorized desired state. Identify actual security, correctness
-  and explicit external obligations; replace superseded structures through
-  the owning authorized change. Resolve material authority conflicts before
-  mutation. Never bypass live enforcement.
-- [Engineering contract](engineering-contract.md), [product fidelity](../product-fidelity-contract.md),
-  and [publication](../marketplace-publication.md) own target-specific obligations.
-  [Agent recovery](agent-recovery.md) owns the operational checkpoint and
-  exact-HEAD/current-composition procedures. Do not duplicate those authorities.
+  veto on the authorized desired state. Identify the actual security,
+  correctness and explicit external obligations that must hold; replace
+  superseded rules and implementations through the owning repository's
+  authorized change. Do not silently weaken an obligation, invent a
+  compatibility constraint or bypass live enforcement. If precedence or
+  authorization is materially ambiguous, resolve it before dependent mutation.
+- User authorization and applicable enforceable obligations determine what may
+  be done; live repository state establishes what has happened, not what is
+  permitted. An Issue, checkpoint, CI result or mutable ref cannot override
+  authorization or normative policy.
+- EG-AI-001 owns the shared execution lifecycle, authorization units and CI
+  observation rules; [recovery](agent-recovery.md) owns the durable state
+  protocol, including exact-HEAD and current-composition evidence.
+  [Engineering](engineering-contract.md), [product fidelity](../product-fidelity-contract.md),
+  [dependency policy](../../.github/dependency-update-policy.json) and
+  [publication](../marketplace-publication.md) own their specific desired
+  state, validation gates and scope, not a competing execution procedure.
+  A concrete additional evidence or safety gate may constrain a unit. Resolve
+  contradictory procedural wording with its owner before dependent work.
+  Do not duplicate those detailed authorities here.
 
 ## 2. One authorized execution cycle = one bounded work unit
 
@@ -80,21 +92,30 @@ approved bounded automated invocation).
   reconciliation and postcondition read-back; successful read-back permits the
   unit to continue until its declared stop condition.
 - Never cross a **pending, conflicting, materially unknown, or failed**
-  evidence boundary merely to finish a larger unit. Record the truthful state
-  and STOP. Recovery from an uncertain mutation requires read-back, **not**
-  blind replay.
+  evidence boundary merely to finish a larger unit. STOP means no dependent
+  consequential mutation, remediation, merge, release or new work unit. It
+  permits bounded read-only diagnosis of the observed state, preserving
+  evidence, and the owning checkpoint update/read-back needed to stop safely;
+  it does not permit repeated CI status observations. A planned negative
+  control that demonstrates the expected rejection is not an unexpected gate
+  failure. A predeclared remediation unit may address its known in-scope
+  defects; new material failure invalidates dependent evidence and stops it.
+  Recovery from an uncertain mutation requires read-back, **not** blind replay.
 - Read-only investigation or a bounded local experiment may itself be a work
   unit when it has a clear question, output, evidence, and stop condition.
   Scheduled work requires separate, explicit authorization and must remain
   within its approved scope.
 
-## 3. Durable recovery
+## 3. Durable recovery and evidence status
 
-Apply the repository-local [agent recovery contract](agent-recovery.md).
-Maintain one canonical latest-state checkpoint per persistent owning work
-item, with one designated writer and conflict-safe replacement. PASS requires
-affirmative evidence; PENDING is not failure and UNVERIFIED is not success.
-For material consequential decisions, unknown/insufficient evidence fails closed.
+Apply the repository-local [agent recovery contract](agent-recovery.md) for
+one canonical latest-state checkpoint per persistent owning work item, one
+designated writer, conflict-safe replacement and local-only recovery. Use
+`PASS`, `FAIL`, `PENDING`, `UNVERIFIED`, `BLOCKED`, or `NOT STARTED` for each
+obligation; `N/A` requires explicit scoped justification and is not PASS.
+PASS requires affirmative evidence for the precise claim. PENDING is not
+failure; UNVERIFIED is not success. Material unknown or insufficient evidence
+blocks consequential authorization or merge; it is not an actual test FAIL.
 
 ## 4. No CI polling or evidence laundering
 
@@ -109,7 +130,10 @@ For material consequential decisions, unknown/insufficient evidence fails closed
   missing or provenance cannot be established, report `UNVERIFIED` or
   `BLOCKED` as appropriate and STOP. No waiting loops, repeated status
   requests, implicit retries, speculative success, or automatic
-  wait-to-green behavior.
+  wait-to-green behavior. Bounded read-back of a non-CI mutation or a
+  separately justified diagnostic read is not CI polling; it must resolve a
+  specific uncertainty, not wait for a CI transition. If still uncertain,
+  checkpoint the blocker and stop.
 - If the observation is `FAIL`, preserve the complete observed failure set
   and STOP unless comprehensive remediation was explicitly part of the
   selected work unit and its preconditions were already known. Do not patch
@@ -131,9 +155,16 @@ For material consequential decisions, unknown/insufficient evidence fails closed
 
 ## 5. No hardcoding, fake success, or test-specific bypass
 
-**Rule:** Production behavior must derive mutable or environment-dependent
-facts from the designated authoritative source, explicit contract, discovery,
-configuration, or validated input. Do not bake in convenient answers.
+**Rule:** Product code, build and dependency configuration, CI/CD, deployment,
+operations, generators, validation tools, automation and test harnesses must
+obtain mutable or environment-dependent facts from the designated authoritative
+source, explicit contract, discovery, configuration, or validated input. Do not
+bake in convenient answers. Choose one owner for each mutable fact; derive
+consumers and generated declarations from it where practical, or verify
+necessary duplication and provenance. Moving a literal into another file,
+renaming it as a constant, or copying it across configuration files does not
+by itself fix hardcoding. Do not create an unnecessary configuration layer for
+true invariants.
 
 **Prohibited shortcuts include:**
 
@@ -145,6 +176,10 @@ configuration, or validated input. Do not bake in convenient answers.
   CI invocation to return success or skip real work; fabricated status,
   hardcoded output, placebo integrations, swallowed errors, or fake
   test/benchmark measurements presented as real execution.
+- A test oracle derived solely from the implementation's own output or a
+  fixture-specific bypass that manufactures a passing result. Expected values
+  must come from an independent contract, known fixture, reference, or other
+  justified evidence; intentional negative controls must exercise real rejection.
 - Magic numbers or unexplained thresholds that alter business or recovery
   semantics; silent fallback to arbitrary values when required configuration
   or authoritative data is missing.
@@ -156,6 +191,8 @@ constants, accepted domain invariants, stable API route templates,
 intentional dependency/version/security pins, documented safe defaults,
 reproducible test fixtures, golden outputs, and explicitly required
 compatibility cases supported by current contract/evidence.
+Dependency/version choices remain subject to the repository's dependency
+update policy and its explicit support and reproducibility obligations.
 Give them clear names, scope, source/rationale, and tests. A legacy path or
 compatibility exception is not legitimate merely because it already exists. Do not needlessly
 externalize true domain constants or make reproducibility impossible.
@@ -194,25 +231,52 @@ to agent policies, checkpoints, source, test logs, or PR descriptions.
   weaken verification to manufacture success.
 - Mocks and fixtures are valid **only as clearly labeled test instruments**,
   never substitutes for production behavior or physical verification claims.
-  CI sharding/fan-out must be based on measured critical path and duplicated
-  setup; retain independent semantic proof matrices and producer provenance.
+  Before adding CI shards or job fan-out to address latency, measure the
+  critical path and duplicated setup, diagnose avoidable work, compare
+  unsharded or reuse-based alternatives, and justify the net benefit with
+  equivalent proof scope. Retain independent platform, database, workload and
+  semantic proof obligations. For erdMaid, keep required exact host, runtime,
+  packaged dependency and product-fidelity evidence independent. These
+  requirements are self-contained; external decision provenance is optional.
 - Scope replacement to the authorized work. Do not delete unrelated user work,
   rewrite independent historical evidence, mutate third-party/upstream-owned
   surfaces without authority, expose secrets, or remove an actual safety or
   externally required obligation just to simplify implementation. Meet those
   obligations through the correct new design, not necessarily the old code.
 
-## 7. Runtime loading and enforcement
+## 7. Adoption, agent loading, and enforcement
 
-- Keep the root instructions concise. Apply the local policy directly; an
-  external link is provenance, not an execution dependency. Remove obsolete
-  or conflicting local instructions rather than adding competing authorities.
-- Do not claim instruction loading or inheritance by OMP, IDE agents,
-  local LLMs or subagents merely because these files exist. Full coverage
-  requires evidence of installed runtime version, configuration precedence,
-  actual local instructions, subagent inheritance and any persistent
-  `RULES.md` behavior. Until demonstrated, coverage is UNVERIFIED.
-- Prefer objective mechanical checks and independent negative controls;
-  a linter cannot prove all hardcoding or unsafe workarounds are absent.
-- A draft or unmerged policy is not adopted. Record exact source, base,
-  final HEAD, validation, merge and merged-main verification evidence.
+- A policy adoption or revision has a separately authorized repository-owned
+  Issue/PR, exact central source and current base/HEAD, exception review and
+  post-merge verification. A central Issue, portfolio entry or policy link
+  does not itself authorize mutation or establish adoption.
+- Keep root `AGENTS.md` concise. Replace redundant, obsolete or conflicting
+  policy; apply applicable mandatory requirements directly in repository-local
+  instructions. Meet real product-specific obligations without treating their
+  previous representation as immutable. The target remains self-contained;
+  no access to a central repository is needed for execution. Verify actual
+  instruction loading before asserting coverage.
+- For OMP or another multi-agent runtime, check the installed version,
+  config precedence, local instructions, subagent inheritance, and any
+  persistent `RULES.md` behavior **before** asserting full coverage.
+  Never assume one agent's context is automatically inherited by another.
+- Prefer mechanical checks for objective invariants (checkpoint schema,
+  secret scanning, required evidence fields, contract tests). A linter cannot
+  establish that all hardcoding or unsafe workarounds are absent; retain
+  meaningful review and negative testing.
+- Track rollout lifecycle separately from individual verification results:
+  `NOT STARTED` (no target work begun), `IN PROGRESS` (audit, candidate or PR),
+  `SOURCE ADOPTED` (target policy merged and independently read back), and
+  `ACCEPTED` (all required adoption obligations verified). Record blockers and
+  residual owners explicitly without treating transfer as waiver. A draft or
+  green PR is not source adoption. A superseded revision remains historical
+  evidence, not proof of adoption of a new revision; reconcile the relevant
+  delta instead of assuming automatic adoption or repeating unrelated work.
+- For each target and exact policy revision separately record source adoption,
+  actual agent instruction loading, mechanical enforcement, and each required
+  acceptance obligation using the evidence statuses in section 3. A document
+  or CI success cannot prove runtime loading or enforcement. Where a required
+  mechanism is absent or cannot be verified, report the specific gap and owner;
+  do not claim acceptance or silently weaken live settings. Prefer existing
+  native protections and narrowly scoped verifiable checks over a bespoke
+  universal hardcoding detector.

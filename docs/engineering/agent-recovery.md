@@ -6,14 +6,15 @@ Use the authorized desired-state design under [EG-AI-001](agent-execution-policy
 
 ## Authority
 
-Use this order for execution recovery:
+For execution recovery, distinguish normative authority from descriptive facts.
+User authorization, applicable repository policy and enforceable obligations
+bound permitted actions; live GitHub state establishes what actually happened.
+Neither can substitute for the other. For descriptive recovery, prefer current
+GitHub execution state over the owning Issue checkpoint, portfolio/project
+metadata, and session/conversation memory, in that order. Reconcile apparent
+conflicts before dependent mutation.
 
-1. current GitHub execution state;
-2. current repository policy;
-3. the active Issue checkpoint;
-4. session/conversation memory.
-
-GitHub is authoritative for Issues, refs, commit SHAs, pull requests, checks/workflows, reviews/threads, merge state, and the default branch. The checkpoint is a resume hint and never overrides current GitHub state.
+GitHub is authoritative for Issues, refs, commit SHAs, pull requests, checks/workflows, reviews/threads, merge state, and default branches. Checkpoints and portfolio metadata are coordination hints, not substitutes for fresh repository reads.
 
 ## Durable checkpoint
 
@@ -23,68 +24,81 @@ For recoverable work, maintain one mutable owning-Issue comment marked:
 <!-- agent-resume-checkpoint:v1 -->
 ```
 
-Use:
+Use the following semantic fields for each work item. Markdown or structured
+YAML is acceptable if the same information is explicit and unambiguous;
+when a repository has a machine consumer, use its documented encoding. This
+YAML is illustrative, not a second mandatory serialization format:
 
 ```yaml
 schema: agent-resume/v1
 repository: luceat-lux-vestra/erdMaid
 work_item: <issue-number>
 work_unit: <stable-logical-id>
-phase: selected | implementation-durable | pr-open | validating | merge-ready | merged | housekeeping | done
+phase: <current lifecycle phase or documented repository-specific extension>
+status: <current work state and per-obligation evidence judgments>
+completed: <concise verified outcomes or links>
+blockers: <specific outstanding obligations and owners, or none>
 branch: <branch-or-null>
 pr: <pr-number-or-null>
 expected:
   branch_head: <sha-or-null>
   pr_head: <sha-or-null>
-  base: main
+  base: <actual target branch or null>
+  base_head: <observed base SHA or null>
 last_verified:
   at: <timestamp>
   authority: github
-next_safe_work_unit: <scope, evidence obligations, and stop condition>
+next_safe_work_unit: <scope, evidence obligations and stop condition>
 last_mutation:
   kind: <operation-or-none>
   outcome: verified | unknown | none
-stop_condition: <repository-policy stop condition>
+stop_condition: <governance-policy stop condition>
 ```
 
-Do not store the mutable checkpoint in a production branch. For purely local work without an Issue, use one approved access-controlled durable record outside production history; discover or configure its location. Do not create competing local and GitHub records. Checkpoint updates must not move the production PR HEAD. The checkpoint may
-summarize the **current** CI or verification judgment needed to resume safely,
-but it is never an authoritative mirror of GitHub. Fresh-read current GitHub
-state before any decision that depends on checks, workflows, reviews, merge
-state, or the default branch.
+The semantic minimum is owner/work item, current unit/phase, relevant refs and
+exact provenance, verified outcomes, present evidence status/blockers, last
+mutation and authoritative read-back when relevant, next safe unit and STOP
+condition. Use `PASS`, `FAIL`, `PENDING`, `UNVERIFIED`, `BLOCKED`, `NOT STARTED`
+per obligation; `N/A` requires explicit scoped justification and is not PASS.
+Use EG-AI-001's distinct adoption lifecycle for rollout reporting. A local
+work item without GitHub uses the same semantic minimum in its durable local
+authority, with nonapplicable GitHub fields omitted or null.
 
-Checkpoint ownership is single-writer for the owning work item. Delegates may
-propose state, but must not concurrently overwrite the canonical checkpoint.
-Where multiple processes can write the same durable state, use an appropriate
-lock/lease or version-checked compare-and-swap and an atomic durable replacement
-where supported. Confirm the prior revision before committing the new one. If
-coordination, conflict detection, or atomic persistence cannot be assured,
-operate with one writer only. On a conflicting or uncertain write, re-read
-GitHub and the current checkpoint, reconcile, and STOP rather than applying
-last-writer-wins.
+Do not commit the mutable checkpoint into a production branch. The checkpoint may summarize the **current** CI or portfolio judgment needed to resume safely, but it is never an authoritative mirror of those systems. Fresh-read GitHub and any relevant live registry before decisions that depend on them.
 
-### Rolling-checkpoint discipline
-
-The canonical owning-Issue checkpoint is a **latest-state snapshot, not an
-append-only log**. Keep at most one marked mutable checkpoint for the active
-work item. Each edit replaces obsolete or superseded state; retain only concise
-completed outcomes needed to understand the current situation, current state,
-blockers, the next safe unit, and the STOP condition.
-
-Do not accumulate old `Step N` sections, prior CI snapshots, superseded HEAD
-states, per-turn/session progress, or duplicate checkpoint comments merely for
-chronology. Git commits, PR history, Issue events, review records, and other
-independently durable evidence own that history. Preserve user-authored
-decisions, review discussion, and immutable evidence in their authoritative
-records rather than copying them into checkpoint history.
-
-Before writing checkpoint state, fresh-read Issue comments and reuse the
-existing `<!-- agent-resume-checkpoint:v1 -->` comment. If duplicates already
-exist, do not create another; reconcile them and keep one canonical writer.
-
-Normal durable boundaries are: work selected, candidate ref verified, PR verified, final candidate HEAD established, merge verified, post-merge housekeeping verified, done.
+Checkpoint updates must not move the production PR HEAD. Deliberately stale checkpoints are test-only.
 
 Do not intentionally leave checkpoints stale during normal work. Staleness is a recovery condition caused by interruption, lost response, concurrent movement, or failed checkpoint write.
+
+### Rolling-checkpoint comment discipline
+
+For each persistent owning work item, maintain **one canonical mutable rolling-checkpoint comment** when durable recovery is required, across all its work units. The marker `<!-- agent-resume-checkpoint:v1 -->` identifies that canonical comment.
+
+The rolling checkpoint is a **latest-state snapshot, not an append-only log**.
+Each edit replaces obsolete or superseded state. Keep completed work only as
+concise results needed to understand the current situation; keep the current
+state, blockers, next safe work unit, and stop condition. Do not retain old
+`Step N`, prior CI snapshots, superseded HEAD states, or turn-by-turn progress
+merely for chronology. Use Git commits, PR history, Issue events, review records,
+and other independently durable evidence for history.
+
+Before writing any checkpoint or progress status to an Issue:
+
+1. fresh-read the Issue comments;
+2. locate the canonical marker or reconcile an existing unmarked checkpoint for the same owning work item into the single canonical record;
+3. if exactly one canonical checkpoint exists, **edit that comment in place**;
+4. if none exists, create exactly one marked checkpoint only when the work unit actually needs a durable resume record;
+5. if multiple checkpoint comments already exist, **do not create another**. Reconcile the existing duplicates first and select one canonical mutable checkpoint.
+
+The following are checkpoint state and **must not create a new top-level Issue comment**: session/turn handoff, plan/status snapshot, phase change, candidate HEAD, CI progress/result summary, next safe work unit, merge-readiness state, housekeeping status, or any `Durable checkpoint` / `Rolling Checkpoint` equivalent. Update the canonical rolling checkpoint instead, replacing stale content rather than appending another historical section.
+
+A new top-level comment is allowed only when it is **not checkpoint state** and has independent durable value, such as a user/human decision, review discussion, immutable external evidence that must retain its own permalink, or a repository-specific record explicitly required by policy. Never delete or rewrite user-authored comments, human decisions, review discussion, or immutable evidence merely to enforce the rolling-checkpoint rule.
+
+Checkpoint scope follows work ownership: keep volatile execution state on the owning Issue. Parent/portfolio/tracker Issues may link or summarize the owning work item, but must not receive duplicate long-form checkpoint snapshots for the same state.
+
+This rule is session-independent. A new chat, agent process, reconnect, resume, or model invocation does **not** justify a new checkpoint comment. Reuse the existing canonical comment ID across sessions and work units until the owning work item is done.
+
+Use one designated writer. Where supported, use a lock/lease or version-checked atomic update and confirm the prior revision. On concurrent or uncertain writes, reread authority, reconcile and STOP; never use last-writer-wins or create a duplicate marker to bypass a conflict.
 
 ## Resume protocol
 
@@ -103,7 +117,11 @@ read policy
 
 Classify as `MATCH`, `CHECKPOINT_STALE_BUT_RECONCILABLE`, `EXTERNAL_STATE_MISSING_RETRYABLE`, `CONFLICT`, or `UNKNOWN`.
 
-`UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE = FAIL` when material to the next mutation or merge decision.
+Material UNKNOWN, UNVERIFIED or insufficient evidence blocks dependent
+mutation or merge; it is not a proven test FAIL. Record the actual status.
+STOP permits bounded diagnostic reads and truthful checkpoint persistence and
+read-back, not another CI observation or dependent mutation. Distinguish an
+intentional negative control from an unexpected failure.
 
 ## Mutation protocol
 
@@ -118,7 +136,13 @@ fresh precondition read
 -> continue only within the declared work unit until its STOP boundary
 ```
 
-A verified internal mutation alone does not force a new authorization. Stop on pending, conflicting, materially unknown or failed obligations. Audit and consolidate related remediation before moving HEAD.
+A verified internal mutation alone does not force a new authorization. Stop
+on pending, conflicting, materially unknown or failed obligations as defined
+by EG-AI-001. Bounded reconciliation of an uncertain non-CI mutation may
+inspect the authoritative postcondition; if unresolved, stop without blind
+replay. Checkpoint persistence and read-back are part of stopping safely, not
+permission to advance the work item. Audit and consolidate related remediation
+before moving HEAD.
 
 If a response/session is lost, never replay a mutation only because the checkpoint is behind. Re-read authority first.
 
@@ -157,6 +181,17 @@ Evidence reuse is claim-scoped, not blanket merge authorization:
 
 If bringing the branch up to date, rebasing, conflict resolution, history cleanup, regeneration, or any other action changes the PR HEAD, the resulting SHA becomes a new exact-HEAD proof unit and all prior HEAD-specific PASS evidence is invalid.
 
+Before reusing evidence, demonstrate completed exact-HEAD proof for the
+specific claim, all current required check/review identities and provenance,
+resolved mergeability without conflict, no material semantic interaction
+between base and PR deltas, and no required latest-base/merge-result/queue
+gate that would prohibit reuse. The actual current-composition proof and
+GitHub enforcement still apply. Record PR, HEAD, old/new base SHA, check
+SHA/event/provenance/result, mergeability, reviewed deltas, interaction
+rationale, applicable gates, revalidation and REUSE/REVALIDATE/BLOCKED_UNKNOWN.
+If a material uncertainty remains, do not authorize merge. Bounded non-CI
+mergeability reconciliation is allowed only to resolve a specific uncertainty.
+
 Do not change CI workflows, `.github/merge-gate-policy.json`, `.github/repository-policy.json`, or live rulesets merely to make prior evidence reusable.
 
 ## Failure handling
@@ -173,6 +208,13 @@ Do not change CI workflows, `.github/merge-gate-policy.json`, `.github/repositor
 
 ## Post-merge and privacy
 
-Merged is not done. Complete required main/post-main verification and linked Issue/tracker housekeeping, checkpoint `done`, then stop under repository policy.
+Merged is not done. Complete required main/post-main verification and linked
+Issue/tracker housekeeping. Distinguish work-unit completion from target
+source adoption and campaign acceptance. Record source adoption, actual
+instruction loading, mechanical enforcement and each required acceptance
+obligation independently; transferred residual work is not PASS or a waiver.
+Close the owning work item only as justified, record the remaining owners and
+next safe unit, and stop at the authorized boundary. Do not start a different
+target in the same unit without explicit broader authorization.
 
 Checkpoint content must be safe for repository visibility. Never store credentials, tokens, hidden reasoning, raw private prompts/transcripts, personal secrets, confidential data, or unrelated private provenance.
