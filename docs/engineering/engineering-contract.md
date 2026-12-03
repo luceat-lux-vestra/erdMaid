@@ -313,7 +313,10 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 ## 11. Proof-obligation merge gate
 
 Every PR is reviewed on its **exact final HEAD**. Any HEAD change invalidates prior PASS.
-`UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE = FAIL` for merge decisions.
+Material `UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE` blocks merge; retain
+the actual evidence status rather than reporting an unexecuted or unverified
+check as FAIL. The portable policy and recovery contract own execution and
+STOP procedures; the obligations below remain mandatory as applicable.
 
 Before squash merge, actively check:
 

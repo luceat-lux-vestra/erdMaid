@@ -8,7 +8,11 @@ Read and apply these repository-local authorities before working:
 - [Product and fidelity contract](docs/product-fidelity-contract.md) and [baseline scenarios](docs/product-baseline-scenarios.yaml): required user-visible behavior and falsification evidence.
 - [Marketplace publication](docs/marketplace-publication.md): separate release authority.
 
-These authorities are complementary, not parallel execution policies. Existing
+EG-AI-001 owns the shared execution lifecycle; recovery owns its durable
+state protocol. Engineering, product, dependency and publication policies own
+their specific desired state and evidence gates, not an alternate execution or
+checkpoint procedure. Resolve material conflicts before consequential work.
+Existing
 implementation, configuration, tests and historical decisions are audit
 inputs. Establish the authorized desired state and replace obsolete or
 conflicting structures directly; verify actual product/security/external
