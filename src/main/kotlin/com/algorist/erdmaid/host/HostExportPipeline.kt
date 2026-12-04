@@ -48,7 +48,7 @@ internal object HostExportPipeline {
             capturedOutcome = capturedOutcome,
             publish = publish,
             options = options,
-            checkpoint = WorkCheckpoint { executionContext.ensureActive() },
+            checkpoint = { executionContext.ensureActive() },
         )
     }
 

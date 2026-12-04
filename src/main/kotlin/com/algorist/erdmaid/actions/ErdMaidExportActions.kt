@@ -25,7 +25,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.datatransfer.StringSelection
-import kotlin.coroutines.coroutineContext
 
 /** Stateless JetBrains host entry point. All database work starts only after invocation. */
 open class ErdMaidExportAction : DumbAwareAction() {
@@ -149,7 +148,7 @@ open class ErdMaidExportAction : DumbAwareAction() {
     private fun notify(project: Project, message: String, type: NotificationType) {
         NotificationGroupManager.getInstance()
             .getNotificationGroup("erdMaidNotification")
-            .createNotification("erdMaid", message, type)
+            .createNotification("Mermaid ERD export", message, type)
             .notify(project)
     }
 

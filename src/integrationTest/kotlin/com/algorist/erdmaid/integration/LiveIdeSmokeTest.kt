@@ -807,7 +807,7 @@ class LiveIdeSmokeTest {
             },
             errorMessage = { visiblePaths ->
                 "Missing H2 multi-schema rows: $requiredRows\\nActual paths:\\n" +
-                    visiblePaths.orEmpty().joinToString("\\n") { it.joinToString(" | ") }
+                    visiblePaths.joinToString("\\n") { it.joinToString(" | ") }
             },
         )
         val expanded = databaseTree.collectExpandedPaths()
@@ -1015,7 +1015,7 @@ class LiveIdeSmokeTest {
             timeout = 2.minutes,
         ) {
             getNotifications().any { notification ->
-                notification.getTitle() == "erdMaid" &&
+                notification.getTitle() == "Mermaid ERD export" &&
                     (
                         notification.getContent().contains("Mermaid ERD copied to clipboard") ||
                             notification.getContent().contains("mermaid-cardinality-unavailable")
@@ -1023,7 +1023,7 @@ class LiveIdeSmokeTest {
             }
         }
         val terminal = getNotifications().single { notification ->
-            notification.getTitle() == "erdMaid" &&
+            notification.getTitle() == "Mermaid ERD export" &&
                 (
                     notification.getContent().contains("Mermaid ERD copied to clipboard") ||
                         notification.getContent().contains("mermaid-cardinality-unavailable")
@@ -1211,7 +1211,7 @@ class LiveIdeSmokeTest {
                     appendLine("Database tree did not expose each requested object exactly once.")
                     appendLine("Requested: $selectedObjects")
                     appendLine("Visible paths:")
-                    visiblePaths.orEmpty().forEach { path ->
+                    visiblePaths.forEach { path ->
                         appendLine("  " + path.joinToString(" | "))
                     }
                 }.trimEnd()
@@ -1392,7 +1392,7 @@ class LiveIdeSmokeTest {
             timeout = 2.minutes,
         ) {
             getNotifications().any { notification ->
-                notification.getTitle() == "erdMaid" &&
+                notification.getTitle() == "Mermaid ERD export" &&
                     notification.getContent().contains(contentFragment)
             }
         }
@@ -1697,7 +1697,7 @@ class LiveIdeSmokeTest {
         }
     }
 
-    private class SQLiteFixture(private val databasePath: Path) {
+    private class SQLiteFixture(databasePath: Path) {
         val jdbcUrl: String = "jdbc:sqlite:${databasePath.toAbsolutePath()}"
         val driverJar: Path =
             Path.of(SQLiteDriver::class.java.protectionDomain.codeSource.location.toURI())
