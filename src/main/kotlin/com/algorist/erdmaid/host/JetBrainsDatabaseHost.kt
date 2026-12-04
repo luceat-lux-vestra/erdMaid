@@ -37,12 +37,12 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.project.Project
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.IdentityHashMap
-import kotlin.coroutines.coroutineContext
 
 /**
  * The only production compatibility boundary for the maintained closed-source DatabaseTools API.
@@ -209,7 +209,7 @@ internal object JetBrainsDatabaseHost {
 
         val liveTables = ArrayList<LiveTable>(selection.tables.size)
         for (table in selection.tables) {
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
             if (project.isDisposed) return ExportOutcome.Cancelled
             val base = when (val outcome = readAction { captureTableBase(selection.origin, table) }) {
                 is ExportOutcome.Complete -> outcome.value
@@ -228,7 +228,7 @@ internal object JetBrainsDatabaseHost {
 
         val completedTables = ArrayList<TableSnapshot>(liveTables.size)
         for (live in liveTables) {
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
             if (project.isDisposed) return ExportOutcome.Cancelled
             val foreignKeys = when (
                 val outcome = readAction { captureForeignKeys(project, live) }
@@ -243,7 +243,7 @@ internal object JetBrainsDatabaseHost {
             completedTables += live.snapshot.copy(foreignKeys = foreignKeys)
         }
 
-        coroutineContext.ensureActive()
+        currentCoroutineContext().ensureActive()
         if (project.isDisposed) return ExportOutcome.Cancelled
         when (val freshness = readAction { validateFreshness(project, selection.freshness) }) {
             is ExportOutcome.Complete -> if (!freshness.value) {

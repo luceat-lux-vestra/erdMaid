@@ -68,11 +68,6 @@ object MermaidAttributeCompiler {
 
     internal fun compileTable(
         table: ErdGraphTable,
-    ): ExportOutcome<MermaidEntityAttributeTokens> =
-        compileTable(table, WorkCheckpoint.NONE)
-
-    internal fun compileTable(
-        table: ErdGraphTable,
         checkpoint: WorkCheckpoint,
     ): ExportOutcome<MermaidEntityAttributeTokens> {
         checkpoint.check()
