@@ -139,7 +139,7 @@ def check_gradle_seed_input_paths(root):
 
 
 def check_ready_for_review_fast_evidence_fallback(root):
-    """Exercise the actual workflow shell, not a duplicated policy predicate."""
+    """Exercise both actual workflow shells and real Git commit composition."""
     path = os.path.join(root, ".github", "workflows", "build.yml")
     with open(path, encoding="utf-8") as handle:
         workflow = handle.read()
@@ -149,49 +149,72 @@ def check_ready_for_review_fast_evidence_fallback(root):
         r"(?=^      - name: Fetch Sources)",
         workflow,
     )
-    if len(scripts) != 2:
-        raise AssertionError(f"expected Build and Test evidence steps; found {len(scripts)}")
+    proofs = re.findall(
+        r"(?ms)^      - name: Verify merge composition [^\n]+\n"
+        r".*?^        run: \|\n(.*?)"
+        r"(?=^      - name: Setup Java)",
+        workflow,
+    )
+    if len(scripts) != 2 or len(proofs) != 2:
+        raise AssertionError("Build and Test must both bind actual composition")
+    if textwrap.dedent(scripts[0]) != textwrap.dedent(scripts[1]):
+        raise AssertionError("Build and Test reuse policy diverged")
+    if textwrap.dedent(proofs[0]) != textwrap.dedent(proofs[1]):
+        raise AssertionError("Build and Test composition proof diverged")
 
-    fake_gh = r'''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-args = " ".join(sys.argv[1:])
-if "/contents/.github/workflows/build.yml?" in args:
-    print("same-workflow-blob")
-elif "/actions/workflows/build.yml/runs?" in args:
-    print(json.dumps({"workflow_runs": [{
-        "id": 1234,
-        "head_sha": os.environ["EXPECTED_SHA"],
-        "event": "pull_request",
-        "status": "completed",
-        "conclusion": os.environ["MOCK_RUN_CONCLUSION"]
-    }]}))
-elif "/actions/runs/1234/jobs?" in args:
-    print(json.dumps({"jobs": [{
-        "name": os.environ["EXPECTED_JOB"],
-        "status": "completed",
-        "conclusion": os.environ.get("MOCK_JOB_CONCLUSION", "success")
-    }]}))
-else:
-    print(f"unexpected mock gh command: {args}", file=sys.stderr)
-    sys.exit(2)
+    fake_gh = r'''#!/usr/bin/env bash
+set -eu
+args="$*"
+case "$args" in
+  */contents/*)
+    if [[ "$CASE" == workflow && "$args" != *"$BASE_SHA"* ]]; then printf 'e%.0s' {1..40}; else printf 'd%.0s' {1..40}; fi; echo;;
+  */actions/workflows/*)
+    case "$CASE" in api-error) exit 1;; malformed) echo '{'; exit 0;; absent) echo '{"workflow_runs":[]}'; exit 0;; esac
+    status=completed; conclusion=success
+    [[ "$CASE" != pending ]] || status=in_progress
+    [[ "$CASE" != cancelled ]] || conclusion=cancelled
+    [[ "$CASE" != failed-run ]] || conclusion=failure
+    jq -nc --arg head "$EXPECTED_SHA" --arg status "$status" --arg conclusion "$conclusion" '{workflow_runs:[{id:1234,head_sha:$head,event:"pull_request",status:$status,conclusion:$conclusion}]}' ;;
+  */actions/runs/*)
+    merge=$GITHUB_SHA; base=$BASE_SHA; pr=$PR_NUMBER; p=success; w=success; j=success
+    case "$CASE" in changed-base) base=$(printf 'f%.0s' {1..40});; changed-merge) merge=$(printf 'f%.0s' {1..40});; other-pr) pr=2;; replay) p=skipped;; skipped-work) w=skipped;; failed-job) j=failure;; esac
+    jq -nc --arg name "$EXPECTED_JOB" --arg proof "Verify merge composition $merge $base $EXPECTED_SHA PR-$pr" --arg work "$EXPECTED_WORK_STEP" --arg p "$p" --arg w "$w" --arg j "$j" --arg case "$CASE" '
+      {name:$name,status:"completed",conclusion:$j,steps:[{name:$proof,status:"completed",conclusion:$p},{name:$work,status:"completed",conclusion:$w}]}
+      | if $case=="legacy" then .steps=.["steps"][1:] elif $case=="duplicate" then .steps += [.steps[0]] else . end
+      | {jobs: (if $case=="ambiguous-job" then [.,.] else [.] end)}' ;;
+  *) exit 2;;
+esac
 '''
-
-    for name, source in zip(("Build", "Test"), scripts):
-        body = textwrap.dedent(source)
-        with tempfile.TemporaryDirectory() as temp:
-            gh = os.path.join(temp, "gh")
-            with open(gh, "w", encoding="utf-8") as handle:
-                handle.write(fake_gh)
-            os.chmod(gh, 0o755)
-            for conclusion, job_conclusion, expected_rc, expected_output in (
-                ("cancelled", "success", 0, "reuse=false"),
-                ("success", "success", 0, "reuse=true"),
-                ("failure", "success", 1, ""),
-                ("success", "failure", 1, ""),
-            ):
+    cases = {
+        "same": (0, "reuse=true"),
+        "workflow": (0, "reuse=false"),
+        "fork": (0, "reuse=false"),
+        "cancelled": (0, "reuse=false"),
+        "pending": (0, "reuse=false"),
+        "absent": (0, "reuse=false"),
+        "api-error": (0, "reuse=false"),
+        "malformed": (0, "reuse=false"),
+        "changed-base": (0, "reuse=false"),
+        "changed-merge": (0, "reuse=false"),
+        "other-pr": (0, "reuse=false"),
+        "legacy": (0, "reuse=false"),
+        "replay": (0, "reuse=false"),
+        "duplicate": (0, "reuse=false"),
+        "ambiguous-job": (0, "reuse=false"),
+        "failed-run": (1, ""),
+        "failed-job": (1, ""),
+        "skipped-work": (1, ""),
+    }
+    with tempfile.TemporaryDirectory() as temp:
+        gh = os.path.join(temp, "gh")
+        with open(gh, "w", encoding="utf-8") as handle:
+            handle.write(fake_gh)
+        os.chmod(gh, 0o755)
+        for (name, work), source in zip(
+            (("Build", "Build plugin"), ("Test", "Run Tests")), scripts
+        ):
+            body = textwrap.dedent(source)
+            for case, (expected_rc, expected_output) in cases.items():
                 output_path = os.path.join(temp, "result")
                 with open(output_path, "w", encoding="utf-8"):
                     pass
@@ -201,39 +224,72 @@ else:
                     "GH_TOKEN": "mock",
                     "BASE_SHA": "b" * 40,
                     "EXPECTED_SHA": "a" * 40,
+                    "GITHUB_SHA": "c" * 40,
+                    "PR_NUMBER": "1",
                     "EXPECTED_JOB": name,
-                    "SAME_REPOSITORY": "true",
-                    "GITHUB_REPOSITORY": "luceat-lux-vestra/erdMaid",
+                    "EXPECTED_WORK_STEP": work,
+                    "SAME_REPOSITORY": "false" if case == "fork" else "true",
+                    "GITHUB_REPOSITORY": "fixture/repo",
                     "GITHUB_RUN_ID": "9999",
                     "GITHUB_OUTPUT": output_path,
-                    "MOCK_RUN_CONCLUSION": conclusion,
-                    "MOCK_JOB_CONCLUSION": job_conclusion,
+                    "CASE": case,
                 })
                 result = subprocess.run(
-                    ["bash", "-c", body],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=15,
+                    ["bash", "-c", body], env=env, capture_output=True,
+                    text=True, check=False, timeout=15,
                 )
                 with open(output_path, encoding="utf-8") as handle:
-                    outputs = handle.read()
-                if (result.returncode == 0) != (expected_rc == 0):
+                    outputs = handle.read().strip()
+                if result.returncode != expected_rc or outputs != expected_output:
                     raise AssertionError(
-                        f"{name}/{conclusion}/{job_conclusion}: rc={result.returncode}\n"
+                        f"{name}/{case}: rc={result.returncode}, outputs={outputs!r}\n"
                         + result.stdout + result.stderr
                     )
-                if expected_output and expected_output not in outputs:
-                    raise AssertionError(
-                        f"{name}/{conclusion}/{job_conclusion}: expected {expected_output!r}, "
-                        f"got {outputs!r}"
-                    )
-                if expected_rc != 0 and "reuse=true" in outputs:
-                    raise AssertionError(
-                        f"{name}/{conclusion}/{job_conclusion}: failed evidence was reused"
-                    )
-        print(f"ok: {name} cancelled-run fallback, success reuse, failure fail-closed")
+            print(f"ok: {name} exact composition reuse ({len(cases)} controls)")
+
+    with tempfile.TemporaryDirectory() as temp:
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=temp, text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+
+        git("init", "-q")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("commit", "--allow-empty", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        tree = git("rev-parse", "HEAD^{tree}")
+        head = git("commit-tree", tree, "-p", base, "-m", "head")
+        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge")
+        reverse = git("commit-tree", tree, "-p", head, "-p", base, "-m", "reverse")
+        git("checkout", "--detach", merge)
+        body = textwrap.dedent(proofs[0])
+        for sha, b, h, valid in (
+            (merge, base, head, True),
+            (merge, head, base, False),
+            (merge, base, base, False),
+            (head, base, head, False),
+            (reverse, base, head, False),
+        ):
+            result = subprocess.run(
+                ["bash", "-c", body], cwd=temp, capture_output=True,
+                env=dict(os.environ, GITHUB_SHA=sha, BASE_SHA=b,
+                         EXPECTED_SHA=h, PR_NUMBER="1"),
+                check=False, timeout=15,
+            )
+            if (result.returncode == 0) != valid:
+                raise AssertionError(f"unexpected composition verdict for {sha}/{b}/{h}")
+        git("checkout", "--detach", head)
+        result = subprocess.run(
+            ["bash", "-c", body], cwd=temp, capture_output=True,
+            env=dict(os.environ, GITHUB_SHA=head, BASE_SHA=base,
+                     EXPECTED_SHA=head, PR_NUMBER="1"),
+            check=False, timeout=15,
+        )
+        if result.returncode == 0:
+            raise AssertionError("single-parent checkout was accepted")
+    print("ok: exact checkout and ordered merge parents (6 real Git controls)")
+
 
 def main():
     check_ready_for_review_fast_evidence_fallback(ROOT)
