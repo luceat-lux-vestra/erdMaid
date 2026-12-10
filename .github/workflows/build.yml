@@ -200,11 +200,17 @@ jobs:
             fresh "Previous run is incomplete or cancelled"
           fi
           run_id="$(jq -r '.id' <<<"$latest")"
-          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
-            fresh "Previous run ID is invalid"
+          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
+          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            fresh "Previous run or attempt identity is invalid"
           fi
-          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100")"; then
-            fresh "Cannot inspect previous job evidence"
+          # Bind the run conclusion and component evidence to the same attempt.
+          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
+             ! jq -e --argjson attempt "$run_attempt" '
+               (.jobs | type == "array") and .total_count == (.jobs | length) and
+               all(.jobs[]; .run_attempt == $attempt)
+             ' <<<"$jobs" >/dev/null; then
+            fresh "Cannot establish complete previous attempt job evidence"
           fi
           proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
           # This step is executed only after a fresh checkout and verifies its actual
@@ -363,11 +369,17 @@ jobs:
             fresh "Previous run is incomplete or cancelled"
           fi
           run_id="$(jq -r '.id' <<<"$latest")"
-          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
-            fresh "Previous run ID is invalid"
+          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
+          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            fresh "Previous run or attempt identity is invalid"
           fi
-          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100")"; then
-            fresh "Cannot inspect previous job evidence"
+          # Bind the run conclusion and component evidence to the same attempt.
+          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
+             ! jq -e --argjson attempt "$run_attempt" '
+               (.jobs | type == "array") and .total_count == (.jobs | length) and
+               all(.jobs[]; .run_attempt == $attempt)
+             ' <<<"$jobs" >/dev/null; then
+            fresh "Cannot establish complete previous attempt job evidence"
           fi
           proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
           # This step is executed only after a fresh checkout and verifies its actual

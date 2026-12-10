@@ -4,10 +4,12 @@
 import os
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
 import textwrap
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -138,29 +140,100 @@ def check_gradle_seed_input_paths(root):
 
 
 
+def fast_evidence_bindings(workflow):
+    """Bind fixtures to the actual workflow job, producer and consumer declarations."""
+    def one(pattern, source, description):
+        matches = re.findall(pattern, source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"expected one {description}; found {len(matches)}")
+        return matches[0]
+
+    def field(block, key, indent):
+        return one(rf"^{' ' * indent}{re.escape(key)}: ([^\n]+)$", block, key)
+
+    def body(block):
+        return textwrap.dedent(one(r"(?s)^        run: \|\n(.*)$", block, "shell body"))
+
+    bindings = []
+    event_env = {
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "EXPECTED_SHA": "${{ github.event.pull_request.head.sha }}",
+        "PR_NUMBER": "${{ github.event.pull_request.number }}",
+    }
+    for job_id, command in (("build", "./gradlew buildPlugin"),
+                            ("test", "./gradlew --no-daemon check")):
+        job = one(rf"(?s)^  {job_id}:\n(.*?)(?=^  [\w-]+:[ \t]*\n|\Z)",
+                  workflow, f"{job_id} job")
+        name = field(job, "name", 4)
+        steps = re.findall(r"(?ms)^      - name: ([^\n]+)\n(.*?)(?=^      - name: |\Z)", job)
+        if len({label for label, _ in steps}) != len(steps):
+            raise AssertionError(f"{name}: ambiguous step names")
+        by_name = dict(steps)
+        reuse = by_name.get("Reuse exact-SHA Fast evidence", "")
+        work = field(reuse, "EXPECTED_WORK_STEP", 10)
+        proof_names = [label for label in by_name if label.startswith("Verify merge composition ")]
+        if len(proof_names) != 1 or work not in by_name or field(reuse, "EXPECTED_JOB", 10) != name:
+            raise AssertionError(f"{name}: producer/consumer identity drift")
+        proof_name = proof_names[0]
+        proof = by_name[proof_name]
+        checkout = by_name.get("Fetch Sources", "")
+        if field(by_name[work], "run", 8) != command:
+            raise AssertionError(f"{name}: bound work step is not the actual Gradle validation")
+        labels = list(by_name)
+        if not labels.index("Fetch Sources") < labels.index(proof_name) < labels.index(work):
+            raise AssertionError(f"{name}: checkout/proof/work order drift")
+        for key, value in event_env.items():
+            if field(reuse, key, 10) != value or field(proof, key, 10) != value:
+                raise AssertionError(f"{name}: {key} event binding drift")
+        if field(reuse, "SAME_REPOSITORY", 10) != "${{ github.event.pull_request.head.repo.full_name == github.repository }}":
+            raise AssertionError(f"{name}: same-repository binding drift")
+        fresh_guard = field(checkout, "if", 8)
+        for step in (proof, by_name[work]):
+            if field(step, "if", 8) != fresh_guard or re.search(r"^        continue-on-error:", step, re.MULTILINE):
+                raise AssertionError(f"{name}: producer execution guard drift")
+        template = proof_name
+        for key, value in {"GITHUB_SHA": "${{ github.sha }}", **event_env}.items():
+            if template.count(value) != 1:
+                raise AssertionError(f"{name}: missing or duplicate proof binding {key}")
+            template = template.replace(value, f"${key}")
+        consumer = body(reuse)
+        if "${{" in template or one(r'^proof="([^"\n]+)"$', consumer, "consumer proof") != template:
+            raise AssertionError(f"{name}: producer/consumer proof name drift")
+        bindings.append((name, work, consumer, body(proof), template))
+    if bindings[0][2:] != bindings[1][2:]:
+        raise AssertionError("Build and Test composition policy diverged")
+    return bindings
+
+
+def check_fast_evidence_binding_drift(workflow):
+    """Mutate actual declarations; a stale fixture must never conceal drift."""
+    mutations = (
+        ("job", "    name: Build\n", "    name: Renamed Build\n"),
+        ("work", "      - name: Build plugin\n", "      - name: Renamed build\n"),
+        ("work-binding", "          EXPECTED_WORK_STEP: Build plugin\n", "          EXPECTED_WORK_STEP: Setup Java\n"),
+        ("proof", " PR-${{ github.event.pull_request.number }}\n", " PR-${{ github.event.number }}\n"),
+        ("head", "          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}\n", "          EXPECTED_SHA: ${{ github.sha }}\n"),
+        ("consumer", 'proof="Verify merge composition ', 'proof="Wrong composition '),
+    )
+    for label, old, new in mutations:
+        if old not in workflow:
+            raise AssertionError(f"missing {label} mutation anchor")
+        try:
+            fast_evidence_bindings(workflow.replace(old, new, 1))
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"{label} binding drift was accepted")
+    print(f"ok: producer/consumer binding drift ({len(mutations)} negative controls)")
+
+
 def check_ready_for_review_fast_evidence_fallback(root):
     """Exercise both actual workflow shells and real Git commit composition."""
     path = os.path.join(root, ".github", "workflows", "build.yml")
     with open(path, encoding="utf-8") as handle:
         workflow = handle.read()
-    scripts = re.findall(
-        r"(?ms)^      - name: Reuse exact-SHA Fast evidence\n"
-        r".*?^        run: \|\n(.*?)"
-        r"(?=^      - name: Fetch Sources)",
-        workflow,
-    )
-    proofs = re.findall(
-        r"(?ms)^      - name: Verify merge composition [^\n]+\n"
-        r".*?^        run: \|\n(.*?)"
-        r"(?=^      - name: Setup Java)",
-        workflow,
-    )
-    if len(scripts) != 2 or len(proofs) != 2:
-        raise AssertionError("Build and Test must both bind actual composition")
-    if textwrap.dedent(scripts[0]) != textwrap.dedent(scripts[1]):
-        raise AssertionError("Build and Test reuse policy diverged")
-    if textwrap.dedent(proofs[0]) != textwrap.dedent(proofs[1]):
-        raise AssertionError("Build and Test composition proof diverged")
+    bindings = fast_evidence_bindings(workflow)
+    check_fast_evidence_binding_drift(workflow)
 
     fake_gh = r'''#!/usr/bin/env bash
 set -eu
@@ -170,18 +243,20 @@ case "$args" in
     if [[ "$CASE" == workflow && "$args" != *"$BASE_SHA"* ]]; then printf 'e%.0s' {1..40}; else printf 'd%.0s' {1..40}; fi; echo;;
   */actions/workflows/*)
     case "$CASE" in api-error) exit 1;; malformed) echo '{'; exit 0;; absent) echo '{"workflow_runs":[]}'; exit 0;; esac
-    status=completed; conclusion=success
+    status=completed; conclusion=success; attempt=2
     [[ "$CASE" != pending ]] || status=in_progress
     [[ "$CASE" != cancelled ]] || conclusion=cancelled
     [[ "$CASE" != failed-run ]] || conclusion=failure
-    jq -nc --arg head "$EXPECTED_SHA" --arg status "$status" --arg conclusion "$conclusion" '{workflow_runs:[{id:1234,head_sha:$head,event:"pull_request",status:$status,conclusion:$conclusion}]}' ;;
-  */actions/runs/*)
-    merge=$GITHUB_SHA; base=$BASE_SHA; pr=$PR_NUMBER; p=success; w=success; j=success
-    case "$CASE" in changed-base) base=$(printf 'f%.0s' {1..40});; changed-merge) merge=$(printf 'f%.0s' {1..40});; other-pr) pr=2;; replay) p=skipped;; skipped-work) w=skipped;; failed-job) j=failure;; esac
-    jq -nc --arg name "$EXPECTED_JOB" --arg proof "Verify merge composition $merge $base $EXPECTED_SHA PR-$pr" --arg work "$EXPECTED_WORK_STEP" --arg p "$p" --arg w "$w" --arg j "$j" --arg case "$CASE" '
-      {name:$name,status:"completed",conclusion:$j,steps:[{name:$proof,status:"completed",conclusion:$p},{name:$work,status:"completed",conclusion:$w}]}
+    [[ "$CASE" != invalid-attempt ]] || attempt=0
+    jq -nc --arg head "$EXPECTED_SHA" --arg status "$status" --arg conclusion "$conclusion" --argjson attempt "$attempt" '{workflow_runs:[{id:1234,head_sha:$head,event:"pull_request",status:$status,conclusion:$conclusion,run_attempt:$attempt}]}' ;;
+  */actions/runs/1234/attempts/2/jobs?per_page=100)
+    p=success; w=success; j=success; attempt=2
+    case "$CASE" in replay) p=skipped;; skipped-work) w=skipped;; failed-job) j=failure;; wrong-attempt) attempt=1;; esac
+    jq -nc --arg name "$EXPECTED_JOB" --arg proof "$MOCK_PROOF" --arg work "$EXPECTED_WORK_STEP" --arg p "$p" --arg w "$w" --arg j "$j" --arg case "$CASE" --argjson attempt "$attempt" '
+      {name:$name,status:"completed",conclusion:$j,run_attempt:$attempt,steps:[{name:$proof,status:"completed",conclusion:$p},{name:$work,status:"completed",conclusion:$w}]}
       | if $case=="legacy" then .steps=.["steps"][1:] elif $case=="duplicate" then .steps += [.steps[0]] else . end
-      | {jobs: (if $case=="ambiguous-job" then [.,.] else [.] end)}' ;;
+      | {jobs: (if $case=="ambiguous-job" then [.,.] else [.] end)}
+      | .total_count = ((.jobs | length) + (if $case=="incomplete-jobs" then 1 else 0 end))' ;;
   *) exit 2;;
 esac
 '''
@@ -201,6 +276,9 @@ esac
         "replay": (0, "reuse=false"),
         "duplicate": (0, "reuse=false"),
         "ambiguous-job": (0, "reuse=false"),
+        "invalid-attempt": (0, "reuse=false"),
+        "wrong-attempt": (0, "reuse=false"),
+        "incomplete-jobs": (0, "reuse=false"),
         "failed-run": (1, ""),
         "failed-job": (1, ""),
         "skipped-work": (1, ""),
@@ -210,10 +288,7 @@ esac
         with open(gh, "w", encoding="utf-8") as handle:
             handle.write(fake_gh)
         os.chmod(gh, 0o755)
-        for (name, work), source in zip(
-            (("Build", "Build plugin"), ("Test", "Run Tests")), scripts
-        ):
-            body = textwrap.dedent(source)
+        for name, work, body, _, template in bindings:
             for case, (expected_rc, expected_output) in cases.items():
                 output_path = os.path.join(temp, "result")
                 with open(output_path, "w", encoding="utf-8"):
@@ -234,6 +309,14 @@ esac
                     "GITHUB_OUTPUT": output_path,
                     "CASE": case,
                 })
+                marker_env = env.copy()
+                if case == "changed-base":
+                    marker_env["BASE_SHA"] = "f" * 40
+                if case == "changed-merge":
+                    marker_env["GITHUB_SHA"] = "f" * 40
+                if case == "other-pr":
+                    marker_env["PR_NUMBER"] = "2"
+                env["MOCK_PROOF"] = string.Template(template).substitute(marker_env)
                 result = subprocess.run(
                     ["bash", "-c", body], env=env, capture_output=True,
                     text=True, check=False, timeout=15,
@@ -248,12 +331,15 @@ esac
             print(f"ok: {name} exact composition reuse ({len(cases)} controls)")
 
     with tempfile.TemporaryDirectory() as temp:
-        def git(*args):
+        repo = os.path.join(temp, "source")
+        os.mkdir(repo)
+
+        def git(*args, cwd=repo):
             return subprocess.check_output(
-                ["git", *args], cwd=temp, text=True, stderr=subprocess.DEVNULL,
+                ["git", *args], cwd=cwd, text=True, stderr=subprocess.DEVNULL,
             ).strip()
 
-        git("init", "-q")
+        git("init", "--object-format=sha1", "-q")
         git("config", "user.name", "Fixture")
         git("config", "user.email", "fixture@example.invalid")
         git("commit", "--allow-empty", "-qm", "base")
@@ -263,7 +349,7 @@ esac
         merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge")
         reverse = git("commit-tree", tree, "-p", head, "-p", base, "-m", "reverse")
         git("checkout", "--detach", merge)
-        body = textwrap.dedent(proofs[0])
+        body = bindings[0][3]
         for sha, b, h, valid in (
             (merge, base, head, True),
             (merge, head, base, False),
@@ -272,7 +358,7 @@ esac
             (reverse, base, head, False),
         ):
             result = subprocess.run(
-                ["bash", "-c", body], cwd=temp, capture_output=True,
+                ["bash", "-c", body], cwd=repo, capture_output=True,
                 env=dict(os.environ, GITHUB_SHA=sha, BASE_SHA=b,
                          EXPECTED_SHA=h, PR_NUMBER="1"),
                 check=False, timeout=15,
@@ -281,14 +367,29 @@ esac
                 raise AssertionError(f"unexpected composition verdict for {sha}/{b}/{h}")
         git("checkout", "--detach", head)
         result = subprocess.run(
-            ["bash", "-c", body], cwd=temp, capture_output=True,
+            ["bash", "-c", body], cwd=repo, capture_output=True,
             env=dict(os.environ, GITHUB_SHA=head, BASE_SHA=base,
                      EXPECTED_SHA=head, PR_NUMBER="1"),
             check=False, timeout=15,
         )
         if result.returncode == 0:
             raise AssertionError("single-parent checkout was accepted")
-    print("ok: exact checkout and ordered merge parents (6 real Git controls)")
+        git("checkout", "--detach", merge)
+        shallow = os.path.join(temp, "shallow")
+        git("clone", "--depth=1", Path(repo).as_uri(), shallow)
+        if (git("rev-parse", "--is-shallow-repository", cwd=shallow) != "true"
+                or git("rev-parse", "HEAD", cwd=shallow) != merge
+                or git("rev-list", "--count", "HEAD", cwd=shallow) != "1"):
+            raise AssertionError("fixture did not create the exact depth-one checkout")
+        result = subprocess.run(
+            ["bash", "-c", body], cwd=shallow, capture_output=True,
+            env=dict(os.environ, GITHUB_SHA=merge, BASE_SHA=base,
+                     EXPECTED_SHA=head, PR_NUMBER="1"),
+            check=False, timeout=15,
+        )
+        if result.returncode != 0:
+            raise AssertionError(f"depth-one composition proof rejected: {result.stderr!r}")
+    print("ok: exact checkout and ordered merge parents (7 real Git controls, including depth-one)")
 
 
 def main():
