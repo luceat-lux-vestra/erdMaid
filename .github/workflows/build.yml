@@ -155,78 +155,114 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
           EXPECTED_JOB: Build
+          EXPECTED_WORK_STEP: Build plugin
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
+          fresh() {
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            echo "$1; running local '$EXPECTED_JOB' checks."
+            exit 0
+          }
           if [ "$SAME_REPOSITORY" != "true" ]; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "Fork PR cannot reuse base-repository Build evidence; Final will execute the local Fast checks."
-            exit 0
+            fresh "Fork PR cannot reuse base-repository evidence"
           fi
-          base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')"
-          head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"
-          if [ "$base_workflow_sha" != "$head_workflow_sha" ]; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "Build producer workflow changed on this PR; Final will execute the local Fast checks instead of trusting self-modified evidence."
-            exit 0
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid current merge composition identity."
+            exit 1
           fi
-
-          for _ in $(seq 1 60); do
-            runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")"
-            latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
-              [.workflow_runs[]
-               | select(.head_sha == $sha and .event == "pull_request")
-               | select((.id | tostring) != $current)]
-              | if length == 0 then empty else max_by(.id) end
-            ' <<<"$runs")"
-            if [ -z "$latest" ]; then
-              sleep 5
-              continue
-            fi
-            status="$(jq -r '.status' <<<"$latest")"
-            conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
-            if [ "$status" != "completed" ]; then
-              sleep 5
-              continue
-            fi
-            # Ready-for-review cancels the prior draft run under the repository's
-            # concurrency policy. A cancelled run provides no reusable evidence;
-            # execute this job's actual Fast checks instead of failing on absence.
-            if [ "$conclusion" = "cancelled" ]; then
-              echo "reuse=false" >> "$GITHUB_OUTPUT"
-              echo "Previous exact-SHA run was cancelled; running the local '$EXPECTED_JOB' checks."
-              exit 0
-            fi
-            if [ "$conclusion" != "success" ]; then
-              echo "::error::Canonical Build workflow for exact HEAD $EXPECTED_SHA concluded '$conclusion'; refusing stale or failed evidence."
-              exit 1
-            fi
-
-            run_id="$(jq -r '.id' <<<"$latest")"
-            jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100")"
-            matching_jobs="$(jq --arg name "$EXPECTED_JOB" '[.jobs[] | select(.name == $name)] | length' <<<"$jobs")"
-            if [ "$matching_jobs" != "1" ]; then
-              echo "::error::Canonical Build run $run_id must contain exactly one '$EXPECTED_JOB' job; found $matching_jobs."
-              exit 1
-            fi
-            job_status="$(jq -r --arg name "$EXPECTED_JOB" '.jobs[] | select(.name == $name) | .status' <<<"$jobs")"
-            job_conclusion="$(jq -r --arg name "$EXPECTED_JOB" '.jobs[] | select(.name == $name) | (.conclusion // "")' <<<"$jobs")"
-            if [ "$job_status" != "completed" ] || [ "$job_conclusion" != "success" ]; then
-              echo "::error::Canonical '$EXPECTED_JOB' evidence for exact HEAD $EXPECTED_SHA is status=$job_status conclusion=$job_conclusion."
-              exit 1
-            fi
-            echo "reuse=true" >> "$GITHUB_OUTPUT"
-            echo "Reusing canonical successful '$EXPECTED_JOB' evidence for exact HEAD $EXPECTED_SHA."
-            exit 0
-          done
-          echo "::error::Timed out waiting for canonical exact-SHA '$EXPECTED_JOB' evidence at $EXPECTED_SHA."
-          exit 1
+          if ! base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')" ||
+             ! head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"; then
+            fresh "Cannot establish workflow identity"
+          fi
+          if ! [[ "$base_workflow_sha" =~ ^[0-9a-f]{40}$ && "$base_workflow_sha" = "$head_workflow_sha" ]]; then
+            fresh "Build producer workflow changed or is unavailable"
+          fi
+          # A ready-for-review event cancels its draft predecessor. Never occupy a
+          # runner waiting for that predecessor: absent, pending or cancelled proof
+          # is not reusable, and fresh checks are always available.
+          if ! runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")" ||
+             ! latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
+               [.workflow_runs[]
+                | select(.head_sha == $sha and .event == "pull_request")
+                | select((.id | tostring) != $current)]
+               | if length == 0 then empty else max_by(.id) end
+             ' <<<"$runs")"; then
+            fresh "Cannot establish previous run identity"
+          fi
+          if [ -z "$latest" ]; then
+            fresh "No previous exact-HEAD run"
+          fi
+          status="$(jq -r '.status' <<<"$latest")"
+          conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
+          if [ "$status" != "completed" ] || [ "$conclusion" = "cancelled" ]; then
+            fresh "Previous run is incomplete or cancelled"
+          fi
+          run_id="$(jq -r '.id' <<<"$latest")"
+          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
+          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            fresh "Previous run or attempt identity is invalid"
+          fi
+          # Bind the run conclusion and component evidence to the same attempt.
+          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
+             ! jq -e --argjson attempt "$run_attempt" '
+               (.jobs | type == "array") and .total_count == (.jobs | length) and
+               all(.jobs[]; .run_attempt == $attempt)
+             ' <<<"$jobs" >/dev/null; then
+            fresh "Cannot establish complete previous attempt job evidence"
+          fi
+          proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
+          # This step is executed only after a fresh checkout and verifies its actual
+          # commit and ordered parents. A reuse-only, docs-only or old producer has
+          # no successful marker; unchanged HEAD alone never establishes composition.
+          if ! matching="$(jq -er --arg job "$EXPECTED_JOB" --arg proof "$proof" '
+            [.jobs[] | select(.name == $job)] as $jobs
+            | if ($jobs | length) != 1 then error("ambiguous component") else
+                [$jobs[0].steps[]? | select(.name == $proof)] as $steps
+                | ($steps | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
+              end
+          ' <<<"$jobs")"; then
+            fresh "Previous composition proof is missing, malformed or ambiguous"
+          fi
+          if [ "$matching" != "true" ]; then
+            fresh "Previous job did not prove the current composition"
+          fi
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::Previous run $run_id for the current composition concluded '$conclusion'."
+            exit 1
+          fi
+          if ! jq -e --arg job "$EXPECTED_JOB" --arg work "$EXPECTED_WORK_STEP" '
+            [.jobs[] | select(.name == $job)] | length == 1 and
+              .[0].status == "completed" and .[0].conclusion == "success" and
+              ([.[0].steps[]? | select(.name == $work)] | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
+          ' <<<"$jobs" >/dev/null; then
+            echo "::error::Previous '$EXPECTED_JOB' evidence for the current composition did not execute successfully."
+            exit 1
+          fi
+          echo "reuse=true" >> "$GITHUB_OUTPUT"
+          echo "Reusing successful '$EXPECTED_JOB' from run $run_id for verified composition $GITHUB_SHA."
 
       - name: Fetch Sources
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify merge composition ${{ github.sha }} ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} PR-${{ github.event.pull_request.number }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Read raw commit headers: a depth-one checkout need not contain its parents.
+          parents="$(git cat-file commit HEAD | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print $2 }')"
+          test "$parents" = "$(printf '%s\n%s' "$BASE_SHA" "$EXPECTED_SHA")"
 
       - name: Setup Java
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
@@ -288,78 +324,114 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
           EXPECTED_JOB: Test
+          EXPECTED_WORK_STEP: Run Tests
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
+          fresh() {
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            echo "$1; running local '$EXPECTED_JOB' checks."
+            exit 0
+          }
           if [ "$SAME_REPOSITORY" != "true" ]; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "Fork PR cannot reuse base-repository Build evidence; Final will execute the local Fast checks."
-            exit 0
+            fresh "Fork PR cannot reuse base-repository evidence"
           fi
-          base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')"
-          head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"
-          if [ "$base_workflow_sha" != "$head_workflow_sha" ]; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "Build producer workflow changed on this PR; Final will execute the local Fast checks instead of trusting self-modified evidence."
-            exit 0
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid current merge composition identity."
+            exit 1
           fi
-
-          for _ in $(seq 1 60); do
-            runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")"
-            latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
-              [.workflow_runs[]
-               | select(.head_sha == $sha and .event == "pull_request")
-               | select((.id | tostring) != $current)]
-              | if length == 0 then empty else max_by(.id) end
-            ' <<<"$runs")"
-            if [ -z "$latest" ]; then
-              sleep 5
-              continue
-            fi
-            status="$(jq -r '.status' <<<"$latest")"
-            conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
-            if [ "$status" != "completed" ]; then
-              sleep 5
-              continue
-            fi
-            # Ready-for-review cancels the prior draft run under the repository's
-            # concurrency policy. A cancelled run provides no reusable evidence;
-            # execute this job's actual Fast checks instead of failing on absence.
-            if [ "$conclusion" = "cancelled" ]; then
-              echo "reuse=false" >> "$GITHUB_OUTPUT"
-              echo "Previous exact-SHA run was cancelled; running the local '$EXPECTED_JOB' checks."
-              exit 0
-            fi
-            if [ "$conclusion" != "success" ]; then
-              echo "::error::Canonical Build workflow for exact HEAD $EXPECTED_SHA concluded '$conclusion'; refusing stale or failed evidence."
-              exit 1
-            fi
-
-            run_id="$(jq -r '.id' <<<"$latest")"
-            jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100")"
-            matching_jobs="$(jq --arg name "$EXPECTED_JOB" '[.jobs[] | select(.name == $name)] | length' <<<"$jobs")"
-            if [ "$matching_jobs" != "1" ]; then
-              echo "::error::Canonical Build run $run_id must contain exactly one '$EXPECTED_JOB' job; found $matching_jobs."
-              exit 1
-            fi
-            job_status="$(jq -r --arg name "$EXPECTED_JOB" '.jobs[] | select(.name == $name) | .status' <<<"$jobs")"
-            job_conclusion="$(jq -r --arg name "$EXPECTED_JOB" '.jobs[] | select(.name == $name) | (.conclusion // "")' <<<"$jobs")"
-            if [ "$job_status" != "completed" ] || [ "$job_conclusion" != "success" ]; then
-              echo "::error::Canonical '$EXPECTED_JOB' evidence for exact HEAD $EXPECTED_SHA is status=$job_status conclusion=$job_conclusion."
-              exit 1
-            fi
-            echo "reuse=true" >> "$GITHUB_OUTPUT"
-            echo "Reusing canonical successful '$EXPECTED_JOB' evidence for exact HEAD $EXPECTED_SHA."
-            exit 0
-          done
-          echo "::error::Timed out waiting for canonical exact-SHA '$EXPECTED_JOB' evidence at $EXPECTED_SHA."
-          exit 1
+          if ! base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')" ||
+             ! head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"; then
+            fresh "Cannot establish workflow identity"
+          fi
+          if ! [[ "$base_workflow_sha" =~ ^[0-9a-f]{40}$ && "$base_workflow_sha" = "$head_workflow_sha" ]]; then
+            fresh "Build producer workflow changed or is unavailable"
+          fi
+          # A ready-for-review event cancels its draft predecessor. Never occupy a
+          # runner waiting for that predecessor: absent, pending or cancelled proof
+          # is not reusable, and fresh checks are always available.
+          if ! runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")" ||
+             ! latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
+               [.workflow_runs[]
+                | select(.head_sha == $sha and .event == "pull_request")
+                | select((.id | tostring) != $current)]
+               | if length == 0 then empty else max_by(.id) end
+             ' <<<"$runs")"; then
+            fresh "Cannot establish previous run identity"
+          fi
+          if [ -z "$latest" ]; then
+            fresh "No previous exact-HEAD run"
+          fi
+          status="$(jq -r '.status' <<<"$latest")"
+          conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
+          if [ "$status" != "completed" ] || [ "$conclusion" = "cancelled" ]; then
+            fresh "Previous run is incomplete or cancelled"
+          fi
+          run_id="$(jq -r '.id' <<<"$latest")"
+          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
+          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            fresh "Previous run or attempt identity is invalid"
+          fi
+          # Bind the run conclusion and component evidence to the same attempt.
+          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
+             ! jq -e --argjson attempt "$run_attempt" '
+               (.jobs | type == "array") and .total_count == (.jobs | length) and
+               all(.jobs[]; .run_attempt == $attempt)
+             ' <<<"$jobs" >/dev/null; then
+            fresh "Cannot establish complete previous attempt job evidence"
+          fi
+          proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
+          # This step is executed only after a fresh checkout and verifies its actual
+          # commit and ordered parents. A reuse-only, docs-only or old producer has
+          # no successful marker; unchanged HEAD alone never establishes composition.
+          if ! matching="$(jq -er --arg job "$EXPECTED_JOB" --arg proof "$proof" '
+            [.jobs[] | select(.name == $job)] as $jobs
+            | if ($jobs | length) != 1 then error("ambiguous component") else
+                [$jobs[0].steps[]? | select(.name == $proof)] as $steps
+                | ($steps | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
+              end
+          ' <<<"$jobs")"; then
+            fresh "Previous composition proof is missing, malformed or ambiguous"
+          fi
+          if [ "$matching" != "true" ]; then
+            fresh "Previous job did not prove the current composition"
+          fi
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::Previous run $run_id for the current composition concluded '$conclusion'."
+            exit 1
+          fi
+          if ! jq -e --arg job "$EXPECTED_JOB" --arg work "$EXPECTED_WORK_STEP" '
+            [.jobs[] | select(.name == $job)] | length == 1 and
+              .[0].status == "completed" and .[0].conclusion == "success" and
+              ([.[0].steps[]? | select(.name == $work)] | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
+          ' <<<"$jobs" >/dev/null; then
+            echo "::error::Previous '$EXPECTED_JOB' evidence for the current composition did not execute successfully."
+            exit 1
+          fi
+          echo "reuse=true" >> "$GITHUB_OUTPUT"
+          echo "Reusing successful '$EXPECTED_JOB' from run $run_id for verified composition $GITHUB_SHA."
 
       - name: Fetch Sources
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify merge composition ${{ github.sha }} ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} PR-${{ github.event.pull_request.number }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Read raw commit headers: a depth-one checkout need not contain its parents.
+          parents="$(git cat-file commit HEAD | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print $2 }')"
+          test "$parents" = "$(printf '%s\n%s' "$BASE_SHA" "$EXPECTED_SHA")"
 
       - name: Setup Java
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
