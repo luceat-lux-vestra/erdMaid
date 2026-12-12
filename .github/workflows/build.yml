@@ -470,7 +470,7 @@ jobs:
       # prebuilt ESM parser bundle is executed directly without npm install.
       - name: Setup Node for Mermaid grammar evidence
         if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 'lts/*'
           check-latest: true
@@ -541,7 +541,7 @@ jobs:
 
       - name: Qodana - Code Inspection
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
-        uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1
+        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         with:
           args: --project-dir . --repository-root . --clear-cache
           use-caches: false
