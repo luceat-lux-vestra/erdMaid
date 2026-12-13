@@ -290,8 +290,8 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 - `actions/checkout` keeps `persist-credentials: false` unless a separately isolated write job
   demonstrably requires credentials.
 - Metadata automation remains a distinct narrowly-permissioned trust boundary.
-- Scheduled repository-drift checks fail when required live policy cannot be verified; lack of
-  evidence is not success.
+- Inspect relevant live repository policy directly on settings changes and merge/release preflight.
+  The scheduled repository drift audit is retired; missing privileged evidence remains unverified.
 - Issue #99 completed the first public Marketplace distribution boundary. `Marketplace Candidate`
   remains a read-only exact-main staging/evidence path with no Marketplace or signing secrets and
   must never publish.
