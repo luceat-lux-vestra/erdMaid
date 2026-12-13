@@ -341,6 +341,24 @@ def main():
         "unique plain top-level keys",
     )
     expect_failure(
+        "Qodana product-source exclusion",
+        lambda root: replace(
+            os.path.join(root, "qodana.yml"),
+            "      - .qodana",
+            "      - .qodana\n      - src/main/kotlin",
+        ),
+        "exclude only its generated analysis workspace",
+    )
+    expect_failure(
+        "Qodana restricted inclusion",
+        lambda root: replace(
+            os.path.join(root, "qodana.yml"),
+            "exclude:\n",
+            "include:\n  - name: Example\nexclude:\n",
+        ),
+        "unreviewed top-level options",
+    )
+    expect_failure(
         "Qodana mutable config image",
         lambda root: replace_regex(
             os.path.join(root, "qodana.yml"),

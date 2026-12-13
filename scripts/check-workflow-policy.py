@@ -142,8 +142,8 @@ def check_workflow_security(root):
         if os.path.basename(path) != "java-lts.yml" and not re.search(r"^concurrency:\s*$", text, re.MULTILINE):
             raise ValueError(f"{os.path.basename(path)} has no concurrency control")
 
-def reviewed_qodana_profile(config):
-    """Accept the reviewed canonical profile block, without inspection overrides.
+def reviewed_qodana_scan_scope(config):
+    """Accept the reviewed inspection scope, without product exemptions.
 
     This is a bounded check of our maintained plain-key config format, not a YAML parser.
     """
@@ -162,8 +162,14 @@ def reviewed_qodana_profile(config):
             raise ValueError("Qodana config has no parent key")
         else:
             sections[current].append(line)
+    reviewed_keys = {"version", "linter", "projectJDK", "profile", "failureConditions", "exclude"}
+    if set(sections) - reviewed_keys:
+        raise ValueError("Qodana config has unreviewed top-level options affecting scan scope")
     if sections.get("profile") != ["", "  name: qodana.recommended"]:
         raise ValueError("Qodana config must use the reviewed inspection profile without overrides")
+    generated_only = ["", "  - name: All", "    paths:", "      - .qodana"]
+    if "exclude" in sections and sections["exclude"] != generated_only:
+        raise ValueError("Qodana config may exclude only its generated analysis workspace")
     return "qodana.recommended"
 
 
@@ -180,7 +186,7 @@ def check_qodana_config_authority(root):
     )
     if len(entries) != 1 or len(linters) != 1:
         raise ValueError("Qodana config must declare one explicit versioned JVM Community linter")
-    reviewed_qodana_profile(config)
+    reviewed_qodana_scan_scope(config)
     for name in ("build.yml", "qodana-full.yml", "qodana-scan.yml"):
         with open(os.path.join(root, ".github", "workflows", name), encoding="utf-8") as handle:
             workflow = handle.read()
