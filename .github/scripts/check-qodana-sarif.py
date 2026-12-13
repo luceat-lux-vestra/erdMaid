@@ -93,6 +93,15 @@ def check(path: Path) -> dict[str, Any]:
         require(isinstance(invocation, dict) and invocation.get("executionSuccessful") is True
                 and type(invocation.get("exitCode")) is int and invocation["exitCode"] == 0,
                 "Qodana invocation failed")
+        overrides = invocation.get("notificationConfigurationOverrides", [])
+        require(isinstance(overrides, list) and all(
+            isinstance(override, dict)
+            and isinstance(override.get("descriptor"), dict)
+            and isinstance(override.get("configuration"), dict)
+            and ("level" not in override["configuration"] or (
+                isinstance(override["configuration"]["level"], str)
+                and override["configuration"]["level"] in {"none", "note", "warning", "error"}))
+            for override in overrides), "Qodana notification configuration overrides are malformed")
         for notification_key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
             notifications = invocation.get(notification_key, [])
             require(isinstance(notifications, list) and all(
@@ -233,6 +242,26 @@ def self_test() -> None:
                 "executionSuccessful": True, "exitCode": 0, **overrides,
                 notification_key: [{"message": {"text": "Example"}, **fields}],
             }]), should_pass))
+    valid_override = {"descriptor": {"id": "Diagnostic"}, "configuration": {"level": "error"}}
+    for notification_key in (None, "toolExecutionNotifications", "toolConfigurationNotifications"):
+        for name, overrides, should_pass in (
+            ("empty-overrides", [], True),
+            ("valid-override", [valid_override], True),
+            ("null-overrides", None, False),
+            ("object-overrides", {}, False),
+            ("string-overrides", "bad", False),
+            ("nonobject-override", [None], False),
+            ("missing-descriptor", [{"configuration": {}}], False),
+            ("missing-configuration", [{"descriptor": {"id": "Diagnostic"}}], False),
+            ("malformed-configuration", [{"descriptor": {"id": "Diagnostic"}, "configuration": None}], False),
+            ("malformed-level", [{"descriptor": {"id": "Diagnostic"}, "configuration": {"level": []}}], False),
+        ):
+            invocation = {"executionSuccessful": True, "exitCode": 0,
+                          "notificationConfigurationOverrides": overrides}
+            if notification_key is not None:
+                invocation[notification_key] = [{"level": "note", "message": {"text": "Example"},
+                                                 "descriptor": {"id": "Diagnostic"}}]
+            cases.append((f"{notification_key}-{name}", report([], invocations=[invocation]), should_pass))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name, payload, should_pass in cases:

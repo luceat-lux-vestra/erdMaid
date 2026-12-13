@@ -224,6 +224,24 @@ def main():
         "required Qodana scanner contract missing",
     )
     expect_failure(
+        "shared scanner uses event instead of exact candidate revision",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
+            "QODANA_REVISION: ${{ inputs.candidate_sha }}",
+            "QODANA_REVISION: ${{ github.sha }}",
+        ),
+        "required Qodana scanner contract missing",
+    )
+    expect_failure(
+        "shared scanner omits candidate revision override",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
+            "        env:\n          QODANA_REVISION: ${{ inputs.candidate_sha }}\n",
+            "",
+        ),
+        "required Qodana scanner contract missing",
+    )
+    expect_failure(
         "shared scanner missing SARIF verifier",
         lambda root: replace(
             os.path.join(root, ".github/workflows/qodana-scan.yml"),

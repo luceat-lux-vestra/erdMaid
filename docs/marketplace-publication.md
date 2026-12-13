@@ -87,7 +87,9 @@ Routine PR Qodana is disabled. The existing weekly/manual Qodana Full Scan and
 both Marketplace workflows use a single reusable, read-only `qodana-scan.yml`
 implementation with the existing native JVM Community configuration and forwarded
 Java LTS. The release preflight scans the exact commit selected by CodeQL;
-Marketplace Candidate scans the exact main event SHA. Missing, malformed or
+Marketplace Candidate scans the exact main event SHA. The pinned Qodana action
+receives the selected candidate SHA as QODANA_REVISION, including recovery
+from a newer main event. Missing, malformed or
 High/Critical SARIF, failed execution, missing retained SARIF/provenance, or a
 mismatched source SHA blocks the downstream job. Both consumers compare the
 successful scanner output to their checkout before build/signing/publication.
@@ -101,6 +103,8 @@ results and both execution/configuration notification arrays, and rejects error
 notifications. An omitted notification level is accepted as the SARIF default
 warning only without a descriptor or notification configuration overrides.
 Descriptor-dependent omitted severity is rejected rather than guessed.
+Notification configuration overrides must be an array of configuration and
+descriptor objects with recognized explicit levels, even without notifications.
 General SARIF ID-only messages require descriptor or component
 resolution outside this bounded verifier; they are rejected rather than assumed
 valid. Verify compatibility with actual scanner output before publication.

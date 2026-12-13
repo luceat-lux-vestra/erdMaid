@@ -205,7 +205,13 @@ def check_qodana_release_boundary(root):
             return handle.read()
     scan = read("qodana-scan.yml")
     job = read_jobs(scan).get("full-scan", "")
-    if (not re.search(r"(?m)^        uses: JetBrains/qodana-action@[0-9a-f]{40} # v[^\s]+$", job)
+    if (not re.search(
+            r"(?m)^      - name: Qodana - Full Code Inspection\n"
+            r"        env:\n"
+            r"          QODANA_REVISION: \$\{\{ inputs\.candidate_sha \}\}\n"
+            r"        uses: JetBrains/qodana-action@[0-9a-f]{40} # v[^\s]+$",
+            job,
+        )
             or "pr-mode: false" not in job
             or ".github/scripts/check-qodana-sarif.py" not in job
             or "Bind successful scan to caller source" not in job
