@@ -3,7 +3,8 @@
 # Evidence: https://github.com/rhysd/actionlint/blob/v1.7.12/rule_runner_label.go
 # Provider availability: https://github.com/actions/runner-images#available-images
 # Remove this adapter on the first reviewed native actionlint release that recognizes the label;
-# keep the existing invalid-runner negative control. It is not an exception to GA policy.
+# qualify the changed scanner with an invalid-runner control during that migration.
+# It is not an exception to GA policy.
 self-hosted-runner:
   labels:
     - ubuntu-26.04-arm
