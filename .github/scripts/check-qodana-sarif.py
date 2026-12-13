@@ -73,6 +73,11 @@ def check(path: Path) -> dict[str, Any]:
         require(isinstance(results, list), f"Qodana SARIF run {index} results must be an array")
         for result in results:
             require(isinstance(result, dict), "Qodana SARIF result must be an object")
+            message = result.get("message")
+            require(isinstance(message, dict) and any(
+                isinstance(message.get(key), str) and bool(message[key].strip())
+                for key in ("text", "markdown", "id")
+            ), "Qodana SARIF result message is missing or invalid")
             properties = result.get("properties", {})
             require(isinstance(properties, dict), "Qodana SARIF result properties must be an object")
             candidates = []
@@ -122,7 +127,7 @@ def self_test() -> None:
         }]}
 
     def finding(**properties):
-        return {"ruleId": "Example", "properties": properties}
+        return {"ruleId": "Example", "message": {"text": "Example finding"}, "properties": properties}
 
     cases = [
         ("empty-valid", report([]), True),
@@ -132,13 +137,17 @@ def self_test() -> None:
         ("critical", report([finding(qodanaSeverity="Critical")]), False),
         ("native-warning", report([finding(ideaSeverity="WARNING")]), False),
         ("native-error", report([finding(ideaSeverity="ERROR")]), False),
-        ("sarif-warning", report([{"level": "warning"}]), False),
-        ("sarif-error", report([{"level": "error"}]), False),
-        ("conflicting-level", report([{"level": "error", "properties": {"qodanaSeverity": "Low"}}]), False),
+        ("sarif-warning", report([{"message": {"text": "Example finding"}, "level": "warning"}]), False),
+        ("sarif-error", report([{"message": {"text": "Example finding"}, "level": "error"}]), False),
+        ("conflicting-level", report([{"message": {"text": "Example finding"}, "level": "error", "properties": {"qodanaSeverity": "Low"}}]), False),
+        ("missing-message", report([{"level": "note"}]), False),
+        ("empty-message", report([{"level": "note", "message": {}}]), False),
+        ("invalid-message", report([{"level": "note", "message": "bad"}]), False),
+        ("sarif-note", report([{"level": "note", "message": {"text": "Example finding"}}]), True),
         ("missing-severity", report([finding()]), False),
         ("unknown-severity", report([finding(qodanaSeverity="unknown")]), False),
         ("unknown-native", report([finding(ideaSeverity="unknown")]), False),
-        ("bad-properties", report([{"properties": []}]), False),
+        ("bad-properties", report([{"message": {"text": "Example finding"}, "properties": []}]), False),
         ("non-array-results", report({}), False),
         ("wrong-driver", report([], tool={"driver": {"name": "Other"}}), False),
         ("ultimate-driver", report([], tool={"driver": {"name": "QDJVM"}}), False),

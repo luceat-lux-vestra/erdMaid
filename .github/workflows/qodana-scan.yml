@@ -179,6 +179,13 @@ jobs:
           if len(linters) != 1 or len(re.findall(r"^linter[ \t]*:", config_text, re.MULTILINE)) != 1:
               raise SystemExit("Expected one explicit versioned JVM Community linter in exact source config")
           qodana_image = linters[0]
+          profiles = re.findall(
+              r"^profile:[ \t]*\n  name:[ \t]*(qodana\.recommended)[ \t]*$",
+              config_text, re.MULTILINE,
+          )
+          if len(profiles) != 1 or len(re.findall(r"^profile[ \t]*:", config_text, re.MULTILINE)) != 1:
+              raise SystemExit("Expected one explicit recommended profile in exact source config")
+          qodana_profile = profiles[0]
           workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
           workflow_source = subprocess.check_output(
               ["git", "show", f"{workflow_sha}:.github/workflows/qodana-scan.yml"],
@@ -209,7 +216,7 @@ jobs:
               "workflow_sha": workflow_sha,
               "qodana_action": qodana_action,
               "qodana_image": qodana_image,
-              "profile": "qodana.recommended",
+              "profile": qodana_profile,
               "severity_gate": ["High", "Critical"],
               "high_critical": verdict["high_critical"],
               "total_results": verdict["results"],
