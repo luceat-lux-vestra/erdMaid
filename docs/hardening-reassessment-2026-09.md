@@ -61,7 +61,7 @@ The reassessment does not treat prose or a green repository-owned workflow as pr
 - secret scanning push protection: enabled;
 - private vulnerability reporting: enabled.
 
-These assertions are schema-tested fail-closed. They are intentionally not inferred by a low-privilege scheduled audit when GitHub withholds admin-only fields. Final reassessment evidence requires an administrator-authorized readback of the actual repository settings/endpoints; missing or unavailable evidence remains UNVERIFIED.
+The historical schema tests and scheduled drift audit are retired. The checked-in expectations are inputs to direct administrator-authorized readback of the actual repository settings and rulesets; missing or unavailable evidence remains UNVERIFIED.
 
 ## Distribution provenance
 

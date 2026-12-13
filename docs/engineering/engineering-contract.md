@@ -291,7 +291,8 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
   demonstrably requires credentials.
 - Metadata automation remains a distinct narrowly-permissioned trust boundary.
 - Inspect relevant live repository policy directly on settings changes and merge/release preflight.
-  The scheduled repository drift audit is retired; missing privileged evidence remains unverified.
+  Confirm the applicable live main and publication-tag rulesets have no bypass actors.
+  The scheduled repository drift audit is retired; a static policy assertion is not live proof, and missing privileged evidence remains unverified.
 - Issue #99 completed the first public Marketplace distribution boundary. `Marketplace Candidate`
   remains a read-only exact-main staging/evidence path with no Marketplace or signing secrets and
   must never publish.
