@@ -32,12 +32,13 @@ def require(condition: bool, message: str) -> None:
 
 
 def valid_message(message: Any) -> bool:
-    # Validate the SARIF message fields used by this evidence gate; not a
-    # general-purpose validator for the entire SARIF schema.
+    # Require self-contained text for the Qodana evidence contract. ID-only
+    # SARIF messages can be valid with a resolved descriptor/tool-component
+    # reference, but this bounded verifier does not resolve those references.
+    # Reject them rather than accepting an unresolvable message.
     return (
         isinstance(message, dict)
-        and any(isinstance(message.get(key), str) and bool(message[key].strip())
-                for key in ("text", "id"))
+        and isinstance(message.get("text"), str) and bool(message["text"].strip())
         and all(key not in message or isinstance(message[key], str)
                 for key in ("text", "id", "markdown"))
         and ("arguments" not in message or (
@@ -77,12 +78,13 @@ def check(path: Path) -> dict[str, Any]:
         require(isinstance(invocation, dict) and invocation.get("executionSuccessful") is True
                 and type(invocation.get("exitCode")) is int and invocation["exitCode"] == 0,
                 "Qodana invocation failed")
-        notifications = invocation.get("toolExecutionNotifications", [])
-        require(isinstance(notifications, list) and all(
-            isinstance(item, dict) and isinstance(item.get("level"), str)
-            and item["level"] in {"note", "warning", "none"}
-            and valid_message(item.get("message"))
-            for item in notifications), "Qodana execution notifications contain errors or invalid records")
+        for notification_key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
+            notifications = invocation.get(notification_key, [])
+            require(isinstance(notifications, list) and all(
+                isinstance(item, dict) and isinstance(item.get("level"), str)
+                and item["level"] in {"note", "warning", "none"}
+                and valid_message(item.get("message"))
+                for item in notifications), f"Qodana {notification_key} contains errors or invalid records")
         run_properties = run.get("properties", {})
         require(isinstance(run_properties, dict), "Qodana run properties must be an object")
         require(run_properties.get("qodana.sanity.results", []) == [],
@@ -159,7 +161,8 @@ def self_test() -> None:
         ("empty-message", report([{"level": "note", "message": {}}]), False),
         ("invalid-message", report([{"level": "note", "message": "bad"}]), False),
         ("sarif-note", report([{"level": "note", "message": {"text": "Example finding"}}]), True),
-        ("id-message", report([{"level": "note", "message": {"id": "Example", "arguments": ["value"]}}]), True),
+        ("unresolved-id-message", report([{"level": "note", "message": {"id": "Example", "arguments": ["value"]}}]), False),
+        ("text-with-id", report([{"level": "note", "message": {"text": "Example", "id": "Example", "arguments": ["value"]}}]), True),
         ("markdown-only", report([{"level": "note", "message": {"markdown": "Example"}}]), False),
         ("bad-markdown", report([{"level": "note", "message": {"text": "Example", "markdown": 7}}]), False),
         ("bad-id", report([{"level": "note", "message": {"text": "Example", "id": 7}}]), False),
@@ -185,6 +188,16 @@ def self_test() -> None:
                     "toolExecutionNotifications": [{"level": [], "message": {"text": "Example"}}]}]), False),
         ("error-notification", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
                     "toolExecutionNotifications": [{"level": "error", "message": {"text": "Example"}}]}]), False),
+        ("configuration-note", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolConfigurationNotifications": [{"level": "note", "message": {"text": "Example"}}]}]), True),
+        ("configuration-error", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolConfigurationNotifications": [{"level": "error", "message": {"text": "Example"}}]}]), False),
+        ("configuration-id-only", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolConfigurationNotifications": [{"level": "note", "message": {"id": "Missing"}}]}]), False),
+        ("execution-id-only", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolExecutionNotifications": [{"level": "note", "message": {"id": "Missing"}}]}]), False),
+        ("configuration-malformed", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolConfigurationNotifications": {}}]), False),
         ("sanity", report([], properties={"qodana.sanity.results": [{}]}), False),
         ("no-runs", {"version": "2.1.0", "runs": []}, False),
         ("empty-run", {"version": "2.1.0", "runs": [{}]}, False),

@@ -96,6 +96,12 @@ inspection or introduce a new recurring trigger. Each Marketplace invocation
 runs a fresh full Qodana scan, including an already-completed recovery check;
 no cross-run evidence replay or lookup is needed for this boundary.
 
+The Qodana SARIF evidence gate requires self-contained nonblank message text for
+results and both execution/configuration notification arrays, and rejects error
+notifications. General SARIF ID-only messages require descriptor or component
+resolution outside this bounded verifier; they are rejected rather than assumed
+valid. Verify compatibility with actual scanner output before publication.
+
 **Exposure trade-off:** vulnerabilities can remain undiscovered after a merge until
 the next scheduled/manual scan or first release preflight. For operational
 predictability, run nonpublishing manual CodeQL and Qodana scans on the intended exact source
