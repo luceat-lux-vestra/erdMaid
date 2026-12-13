@@ -84,7 +84,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.candidate_version }}
         shell: bash
-        run: python3 scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"
+        run: python3 scripts/marketplace_candidate.py validate-version -- "$RELEASE_VERSION"
 
       - name: Checkout exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +100,7 @@ jobs:
           set -euo pipefail
           test "$(git -C .qodana-source rev-parse HEAD)" = "$EXPECTED_SHA"
           test -s .qodana-source/qodana.yml
+          python3 -c 'import runpy; from pathlib import Path; runpy.run_path("scripts/check-workflow-policy.py")["reviewed_qodana_scan_scope"](Path(".qodana-source/qodana.yml").read_text(encoding="utf-8"))'
 
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

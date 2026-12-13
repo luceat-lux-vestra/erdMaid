@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"
+          python3 scripts/marketplace_candidate.py validate-version -- "$RELEASE_VERSION"
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Marketplace candidates may only be prepared from refs/heads/main; got $GITHUB_REF"
             exit 1

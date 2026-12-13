@@ -48,6 +48,21 @@ def valid_message(message: Any) -> bool:
     )
 
 
+def valid_notification(item: Any, invocation: dict[str, Any]) -> bool:
+    if not isinstance(item, dict) or not valid_message(item.get("message")):
+        return False
+    if "level" in item:
+        level = item["level"]
+    elif "descriptor" not in item and invocation.get("notificationConfigurationOverrides", []) == []:
+        # SARIF 2.1.0 §§3.58.6/3.27.10: absent, unconfigured severity defaults
+        # to warning. This bounded verifier does not resolve descriptor/override
+        # references; never guess when an effective error might be hidden.
+        level = "warning"
+    else:
+        return False
+    return isinstance(level, str) and level in {"note", "warning", "none"}
+
+
 def check(path: Path) -> dict[str, Any]:
     require(path.is_file(), "Qodana SARIF is missing")
     require(path.stat().st_size > 0, "Qodana SARIF is empty")
@@ -81,9 +96,7 @@ def check(path: Path) -> dict[str, Any]:
         for notification_key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
             notifications = invocation.get(notification_key, [])
             require(isinstance(notifications, list) and all(
-                isinstance(item, dict) and isinstance(item.get("level"), str)
-                and item["level"] in {"note", "warning", "none"}
-                and valid_message(item.get("message"))
+                valid_notification(item, invocation)
                 for item in notifications), f"Qodana {notification_key} contains errors or invalid records")
         run_properties = run.get("properties", {})
         require(isinstance(run_properties, dict), "Qodana run properties must be an object")
@@ -203,6 +216,23 @@ def self_test() -> None:
         ("empty-run", {"version": "2.1.0", "runs": [{}]}, False),
         ("wrong-version", {"version": "2.0.0", "runs": []}, False),
     ]
+    for notification_key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
+        for name, fields, overrides, should_pass in (
+            ("default-level", {}, {}, True),
+            ("default-with-empty-overrides", {}, {"notificationConfigurationOverrides": []}, True),
+            ("null-level", {"level": None}, {}, False),
+            ("explicit-error", {"level": "error"}, {}, False),
+            ("descriptor-dependent", {"descriptor": {"id": "Diagnostic"}}, {}, False),
+            ("null-descriptor", {"descriptor": None}, {}, False),
+            ("override-dependent", {}, {"notificationConfigurationOverrides": [
+                {"descriptor": {"id": "Diagnostic"}, "configuration": {"level": "error"}}
+            ]}, False),
+            ("malformed-overrides", {}, {"notificationConfigurationOverrides": None}, False),
+        ):
+            cases.append((f"{notification_key}-{name}", report([], invocations=[{
+                "executionSuccessful": True, "exitCode": 0, **overrides,
+                notification_key: [{"message": {"text": "Example"}, **fields}],
+            }]), should_pass))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name, payload, should_pass in cases:

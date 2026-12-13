@@ -98,7 +98,10 @@ no cross-run evidence replay or lookup is needed for this boundary.
 
 The Qodana SARIF evidence gate requires self-contained nonblank message text for
 results and both execution/configuration notification arrays, and rejects error
-notifications. General SARIF ID-only messages require descriptor or component
+notifications. An omitted notification level is accepted as the SARIF default
+warning only without a descriptor or notification configuration overrides.
+Descriptor-dependent omitted severity is rejected rather than guessed.
+General SARIF ID-only messages require descriptor or component
 resolution outside this bounded verifier; they are rejected rather than assumed
 valid. Verify compatibility with actual scanner output before publication.
 

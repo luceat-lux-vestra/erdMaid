@@ -233,8 +233,15 @@ def check_qodana_release_boundary(root):
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     if ("validate_candidate_version: true" not in candidate
             or "candidate_version: ${{ inputs.version }}" not in candidate
-            or "inputs.validate_candidate_version" not in job
-            or 'scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"' not in job
+            or not re.search(
+                r'(?m)^      - name: Validate Marketplace candidate version\n'
+                r'        if: \$\{\{ inputs\.validate_candidate_version \}\}\n'
+                r'        env:\n'
+                r'          RELEASE_VERSION: \$\{\{ inputs\.candidate_version \}\}\n'
+                r'        shell: bash\n'
+                r'        run: python3 scripts/marketplace_candidate\.py validate-version -- "\$RELEASE_VERSION"$',
+                job,
+            )
             or job.index("Validate Marketplace candidate version") > job.index("Qodana - Full Code Inspection")):
         raise ValueError("Marketplace candidate must validate version before full Qodana")
     if "uses: JetBrains/qodana-action@" in read("build.yml"):
