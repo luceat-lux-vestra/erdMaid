@@ -251,6 +251,15 @@ def main():
         "required Qodana release preflight",
     )
     expect_failure(
+        "manual candidate skips early version validation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/marketplace-candidate.yml"),
+            "validate_candidate_version: true",
+            "validate_candidate_version: false",
+        ),
+        "must validate version before full Qodana",
+    )
+    expect_failure(
         "release accepts mismatched Qodana source",
         lambda root: replace(
             os.path.join(root, ".github/workflows/release.yml"),

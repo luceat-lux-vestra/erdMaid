@@ -200,6 +200,13 @@ def check_qodana_release_boundary(root):
                 or ('"$tag_sha" != "$QODANA_SOURCE_SHA"' if name == "release.yml"
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
+    candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
+    if ("validate_candidate_version: true" not in candidate
+            or "candidate_version: ${{ inputs.version }}" not in candidate
+            or "inputs.validate_candidate_version" not in job
+            or 'scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"' not in job
+            or job.index("Validate Marketplace candidate version") > job.index("Qodana - Full Code Inspection")):
+        raise ValueError("Marketplace candidate must validate version before full Qodana")
     if "uses: JetBrains/qodana-action@" in read("build.yml"):
         raise ValueError("routine PR Qodana inspection restored")
     if "uses: $/.github/workflows/qodana-scan.yml" not in read("qodana-full.yml"):

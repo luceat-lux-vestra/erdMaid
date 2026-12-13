@@ -2,7 +2,7 @@
 """Run managed actionlint with exact local-call semantics on a temporary mirror.
 
 GitHub's dedicated same-repository spelling is normalized only for the reviewed
-Java LTS resolver and pure host/Starter calls until actionlint understands it natively. No lint diagnostics
+Java LTS resolver and pure host/Starter/Qodana calls until actionlint understands it natively. No lint diagnostics
 are suppressed, and zizmor still inspects the real checked-out workflows.
 """
 import re
@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CALL = re.compile(r"(?m)^(    uses: )\$/([.]github/workflows/(?:java-lts|host-api-evidence|starter-e2e)[.]yml)([ \t]*(?:#.*)?)$")
+CALL = re.compile(r"(?m)^(    uses: )\$/([.]github/workflows/(?:java-lts|host-api-evidence|starter-e2e|qodana-scan)[.]yml)([ \t]*(?:#.*)?)$")
 
 
 def normalize(source):

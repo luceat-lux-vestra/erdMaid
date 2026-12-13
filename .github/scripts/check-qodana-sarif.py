@@ -16,8 +16,15 @@ from pathlib import Path
 from typing import Any
 
 
+# JetBrains native severity mapping:
+# https://www.jetbrains.com/help/qodana/qodana-inspection-output.html
 BLOCKED = {"High", "Critical"}
-
+SEVERITIES = BLOCKED | {"Moderate", "Low", "Info"}
+IDE_SEVERITIES = {
+    "ERROR": "Critical", "WARNING": "High", "WEAK WARNING": "Moderate",
+    "WEAK_WARNING": "Moderate", "TYPO": "Low", "INFORMATION": "Info", "OTHER": "Info",
+}
+SARIF_LEVELS = {"error": "Critical", "warning": "High", "note": "Info"}
 
 def require(condition: bool, message: str) -> None:
     if not condition:
@@ -43,21 +50,53 @@ def check(path: Path) -> dict[str, Any]:
     severity_counts: dict[str, int] = {}
     for index, run in enumerate(runs):
         require(isinstance(run, dict), f"Qodana SARIF run {index} must be an object")
-        results = run.get("results", [])
+        tool = run.get("tool")
+        driver = tool.get("driver") if isinstance(tool, dict) else None
+        require(isinstance(driver, dict) and driver.get("name") in {"QDJVM", "QDJVMC"},
+                "Qodana JVM driver identity is missing or invalid")
+        invocations = run.get("invocations")
+        require(isinstance(invocations, list) and len(invocations) == 1,
+                "Qodana invocation evidence is missing or ambiguous")
+        invocation = invocations[0]
+        require(isinstance(invocation, dict) and invocation.get("executionSuccessful") is True
+                and type(invocation.get("exitCode")) is int and invocation["exitCode"] == 0,
+                "Qodana invocation failed")
+        notifications = invocation.get("toolExecutionNotifications", [])
+        require(isinstance(notifications, list) and all(
+            isinstance(item, dict) and item.get("level") in {"note", "warning", "none"}
+            for item in notifications), "Qodana execution notifications contain errors or invalid records")
+        run_properties = run.get("properties", {})
+        require(isinstance(run_properties, dict), "Qodana run properties must be an object")
+        require(run_properties.get("qodana.sanity.results", []) == [],
+                "Qodana reported project sanity problems")
+        results = run.get("results")
         require(isinstance(results, list), f"Qodana SARIF run {index} results must be an array")
         for result in results:
             require(isinstance(result, dict), "Qodana SARIF result must be an object")
             properties = result.get("properties", {})
             require(isinstance(properties, dict), "Qodana SARIF result properties must be an object")
-            severity = properties.get("qodanaSeverity")
-            if severity is not None:
-                require(
-                    isinstance(severity, str) and severity,
-                    "qodanaSeverity must be a non-empty string",
-                )
-                severity_counts[severity] = severity_counts.get(severity, 0) + 1
-                if severity in BLOCKED:
-                    high_critical += 1
+            candidates = []
+            if "qodanaSeverity" in properties:
+                severity = properties["qodanaSeverity"]
+                require(isinstance(severity, str) and severity in SEVERITIES,
+                        "Unrecognized Qodana severity")
+                candidates.append(severity)
+            if "ideaSeverity" in properties:
+                severity = properties["ideaSeverity"]
+                require(isinstance(severity, str) and severity in IDE_SEVERITIES,
+                        "Unrecognized IntelliJ severity")
+                candidates.append(IDE_SEVERITIES[severity])
+            if "level" in result:
+                level = result["level"]
+                require(isinstance(level, str) and level in SARIF_LEVELS,
+                        "Unrecognized SARIF severity")
+                candidates.append(SARIF_LEVELS[level])
+            require(bool(candidates), "Qodana result has no recognized severity")
+            order = ("Info", "Low", "Moderate", "High", "Critical")
+            severity = max(candidates, key=order.index)
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
+            if severity in BLOCKED:
+                high_critical += 1
             result_count += 1
 
     require(
@@ -75,32 +114,42 @@ def check(path: Path) -> dict[str, Any]:
 
 
 def self_test() -> None:
-    good = {
-        "version": "2.1.0",
-        "runs": [{
-            "tool": {"driver": {"name": "Qodana"}},
-            "results": [
-                {"ruleId": "LowExample", "properties": {"qodanaSeverity": "Low"}},
-                {"ruleId": "ModerateExample", "properties": {"qodanaSeverity": "Moderate"}},
-            ],
-        }],
-    }
-    high = {
-        "version": "2.1.0",
-        "runs": [{"results": [{"ruleId": "HighExample", "properties": {"qodanaSeverity": "High"}}]}],
-    }
-    critical = {
-        "version": "2.1.0",
-        "runs": [{"results": [{"ruleId": "CriticalExample", "properties": {"qodanaSeverity": "Critical"}}]}],
-    }
+    def report(results, **extra):
+        return {"version": "2.1.0", "runs": [{
+            "tool": {"driver": {"name": "QDJVMC"}},
+            "invocations": [{"executionSuccessful": True, "exitCode": 0}],
+            "results": results, **extra,
+        }]}
+
+    def finding(**properties):
+        return {"ruleId": "Example", "properties": properties}
+
     cases = [
-        ("good", good, True),
-        ("high", high, False),
-        ("critical", critical, False),
+        ("empty-valid", report([]), True),
+        ("lower-severity", report([finding(qodanaSeverity="Low"),
+                                   finding(ideaSeverity="WEAK WARNING")]), True),
+        ("high", report([finding(qodanaSeverity="High")]), False),
+        ("critical", report([finding(qodanaSeverity="Critical")]), False),
+        ("native-warning", report([finding(ideaSeverity="WARNING")]), False),
+        ("native-error", report([finding(ideaSeverity="ERROR")]), False),
+        ("sarif-warning", report([{"level": "warning"}]), False),
+        ("sarif-error", report([{"level": "error"}]), False),
+        ("conflicting-level", report([{"level": "error", "properties": {"qodanaSeverity": "Low"}}]), False),
+        ("missing-severity", report([finding()]), False),
+        ("unknown-severity", report([finding(qodanaSeverity="unknown")]), False),
+        ("unknown-native", report([finding(ideaSeverity="unknown")]), False),
+        ("bad-properties", report([{"properties": []}]), False),
+        ("non-array-results", report({}), False),
+        ("wrong-driver", report([], tool={"driver": {"name": "Other"}}), False),
+        ("missing-tool", report([], tool={}), False),
+        ("failed-invocation", report([], invocations=[{"executionSuccessful": False, "exitCode": 1}]), False),
+        ("missing-invocation", report([], invocations=[]), False),
+        ("error-notification", report([], invocations=[{"executionSuccessful": True, "exitCode": 0,
+                    "toolExecutionNotifications": [{"level": "error"}]}]), False),
+        ("sanity", report([], properties={"qodana.sanity.results": [{}]}), False),
         ("no-runs", {"version": "2.1.0", "runs": []}, False),
-        ("wrong-version", {"version": "2.0.0", "runs": [{"results": []}]}, False),
-        ("non-array-results", {"version": "2.1.0", "runs": [{"results": {}}]}, False),
-        ("bad-properties", {"version": "2.1.0", "runs": [{"results": [{"properties": []}]}]}, False),
+        ("empty-run", {"version": "2.1.0", "runs": [{}]}, False),
+        ("wrong-version", {"version": "2.0.0", "runs": []}, False),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

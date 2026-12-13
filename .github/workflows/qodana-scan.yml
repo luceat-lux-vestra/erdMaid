@@ -10,6 +10,12 @@ on:
       candidate_sha:
         required: true
         type: string
+      validate_candidate_version:
+        type: boolean
+        default: false
+      candidate_version:
+        type: string
+        default: ""
     outputs:
       candidate_sha:
         description: Exact source SHA from successful SARIF and provenance retention
@@ -19,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: qodana-scan-${{ inputs.candidate_sha }}
+  group: qodana-scan-${{ github.workflow }}-${{ github.run_id }}-${{ inputs.candidate_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -72,6 +78,13 @@ jobs:
             echo "::error::candidate_sha is not reachable from protected main."
             exit 1
           fi
+
+      - name: Validate Marketplace candidate version
+        if: ${{ inputs.validate_candidate_version }}
+        env:
+          RELEASE_VERSION: ${{ inputs.candidate_version }}
+        shell: bash
+        run: python3 scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"
 
       - name: Checkout exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

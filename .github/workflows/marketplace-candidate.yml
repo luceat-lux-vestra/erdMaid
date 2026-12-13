@@ -37,6 +37,8 @@ jobs:
     with:
       java_lts: ${{ needs.java-lts.outputs.major }}
       candidate_sha: ${{ github.sha }}
+      validate_candidate_version: true
+      candidate_version: ${{ inputs.version }}
 
   candidate:
     needs: [ java-lts, qodana_preflight ]
