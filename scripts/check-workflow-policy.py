@@ -116,8 +116,8 @@ def check_entries(root, entries, classification):
                 raise ValueError("Inspect code contract missing immutable JetBrains/qodana-action pin with release metadata")
             required_inspect_tokens = (
                 ".github/scripts/check-qodana-sarif.py",
-                "needs.scope.outputs.docs_only == 'true'",
-                "needs.scope.outputs.docs_only != 'true'",
+                "needs.scope.outputs.extended_required == 'false'",
+                "needs.scope.outputs.extended_required == 'true'",
             )
             for token in required_inspect_tokens:
                 if token not in inspect:

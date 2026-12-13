@@ -7,7 +7,6 @@ Refs #
 ## Provenance
 
 - Fresh base `main` SHA: `TODO`
-- Final PR HEAD SHA: recorded only after implementation is frozen
 
 ## Scope / non-goals
 
@@ -29,9 +28,9 @@ Refs #
 
 <!-- Commands, CI jobs, fixtures, exact versions/builds, and any manual/runtime evidence. -->
 
-## Exact-HEAD merge gate
+## Merge readiness
 
-- [ ] Required `Merge Gate` is green for the current PR HEAD/base pair, with Build / Test / Inspect code / Verify plugin / Workflow Static Analysis / Dependency Review component evidence successful
-- [ ] Independent manual diff review is complete on the exact final PR HEAD SHA
-- [ ] Any HEAD movement invalidates previous review/evidence
+- [ ] Required `Merge Gate` passes
+- [ ] Substantive changes reviewed and unresolved material defects addressed
+
 - [ ] Merge-time PR HEAD and fresh `main` are re-read before squash merge

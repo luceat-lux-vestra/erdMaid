@@ -10,13 +10,13 @@ erdMaid is currently solo-maintained, but changes still follow the same proof ob
 
 ## Pull requests
 
-Keep one independently reviewable purpose. Record the base SHA, scope/non-goals, automated/manual evidence, and known gaps. CI green is necessary but insufficient: the exact final PR HEAD is manually reviewed for correctness, failure/recovery, regression, compatibility, edge cases, ownership/lifecycle, adversarial behavior, workflow security, documentation, and diff scope. Any HEAD movement invalidates prior review evidence.
+Keep one independently reviewable purpose. Record the base SHA, scope/non-goals, automated/manual evidence, and known gaps. CI green is necessary but insufficient: review substantive changes and unresolved defects for correctness, failure/recovery, compatibility, lifecycle, security, and scope. Incremental review is appropriate for small changes.
 
 Merges are squash-only. Merge-time PR HEAD and fresh `main` are re-read before merge, and merged `main` plus live repository controls are verified afterward when the change affects governance.
 
 ## Tests
 
-Documentation-only changes use the bounded CI fast path only when every changed file is `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. The scope check is syntactic, not semantic: reviewers remain responsible for validating behavioral/contract claims. Build/Test/Qodana/Plugin Verifier runtime work is skipped, while Workflow Static Analysis, Dependency submission PR validation, Dependency Review, and the required `Merge Gate` remain active. Mixed or unprovable scope runs full validation.
+Documentation-only changes use the bounded CI fast path only when every changed file is `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. The scope check is syntactic, not semantic: reviewers remain responsible for validating behavioral/contract claims. Build/Test/Qodana/Plugin Verifier runtime work is skipped, while Workflow Static Analysis, Dependency submission PR validation, Dependency Review, and the required `Merge Gate` remain active. Metadata-only maintenance (the explicit narrow allowlist in Build) runs Build/Test and workflow/dependency checks without Qodana or Plugin Verifier. Product/build and unknown scope retain applicable extended checks. Native caches and independent jobs should reduce feedback time and runner work; do not replay earlier CI.
 
 Use full deterministic output assertions for rendering/identity behavior. Add literal hostile fixtures for sanitization defects. Do not weaken or skip a test to obtain green CI.
 

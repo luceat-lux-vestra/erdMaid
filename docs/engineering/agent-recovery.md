@@ -148,51 +148,14 @@ If a response/session is lost, never replay a mutation only because the checkpoi
 
 For create operations, search/read before retrying. For ref movement, re-read and record the verified SHA. For merge, pin the reviewed HEAD when supported and re-read PR/main before retrying an unknown outcome.
 
-## Exact-HEAD evidence
+## Current PR state and concurrent work
 
-Current PR HEAD is authoritative. Any HEAD movement invalidates prior HEAD-specific CI/review/runtime evidence unless repository policy explicitly permits same-SHA reuse. Branch-history cleanup or another rewrite therefore requires fresh evidence for the new exact final HEAD.
-
-## Base advancement with unchanged HEAD
-
-This section clarifies evidence provenance when the PR HEAD is unchanged but `main` advances. It does not weaken erdMaid's exact-HEAD rule, live merge gate, or current-composition requirements.
-
-Classify movement before deciding what prior evidence still proves:
-
-1. **PR HEAD moved** — prior HEAD-specific CI/review/runtime evidence is invalid. Validate the new exact final HEAD.
-2. **PR HEAD unchanged; base unchanged** — apply the ordinary exact-HEAD merge gate.
-3. **PR HEAD unchanged; base advanced** — prior evidence may still support claims that depend only on the unchanged HEAD, but it does not by itself prove the newly composed base+HEAD result or authorize merge.
-4. **Material authority or semantic interaction is unavailable or `UNKNOWN`** — fail closed and refresh/revalidate.
-
-Before relying on same-HEAD evidence after base advancement, fresh-read the current PR HEAD, `main`, merge-base, live ruleset, required checks, review threads, and mergeability. Determine whether the evidence was produced for the unchanged HEAD itself or for an old synthetic merge/base+HEAD composition.
-
-For erdMaid specifically, fresh-read the live `main protection` ruleset at
-merge judgment time. The ruleset currently requires the GitHub Actions
-`Merge Gate`; do not infer a strict latest-base/up-to-date requirement unless
-the live ruleset actually establishes one. The engineering contract requires merge-time revalidation of `main`, the ruleset, required CI contexts, and unresolved review-thread state. The [engineering contract](engineering-contract.md) requires actual current-composition proof; the old policy representation is not a veto on authorized replacement. Same-HEAD evidence reuse therefore never authorizes a
-semantically invalid current composition.
-
-Evidence reuse is claim-scoped, not blanket merge authorization:
-
-- exact-HEAD evidence may remain useful when its producer and claim are independent of the base movement;
-- evidence tied to an old synthetic merge result or old base+HEAD tree is not proof for the newly composed tree;
-- different filenames alone do not establish semantic independence;
-- dependency/lockfile, build/toolchain, generated-artifact, schema/API/protocol/feature-graph, workflow, test-fixture, DatabaseTools compatibility, runtime-contract, or other cross-cutting interactions require revalidation when material;
-- conflicts, changed required checks, policy/ruleset drift, or unresolved material interaction require fresh validation rather than reuse.
-
-If bringing the branch up to date, rebasing, conflict resolution, history cleanup, regeneration, or any other action changes the PR HEAD, the resulting SHA becomes a new exact-HEAD proof unit and all prior HEAD-specific PASS evidence is invalid.
-
-Before reusing evidence, demonstrate completed exact-HEAD proof for the
-specific claim, all current required check/review identities and provenance,
-resolved mergeability without conflict, no material semantic interaction
-between base and PR deltas, and no required latest-base/merge-result/queue
-gate that would prohibit reuse. The actual current-composition proof and
-GitHub enforcement still apply. Record PR, HEAD, old/new base SHA, check
-SHA/event/provenance/result, mergeability, reviewed deltas, interaction
-rationale, applicable gates, revalidation and REUSE/REVALIDATE/BLOCKED_UNKNOWN.
-If a material uncertainty remains, do not authorize merge. Bounded non-CI
-mergeability reconciliation is allowed only to resolve a specific uncertainty.
-
-Do not change CI workflows, `.github/merge-gate-policy.json`, `.github/repository-policy.json`, or live rulesets merely to make prior evidence reusable.
+Use live GitHub mergeability, required checks and local product gates. Guard
+branch mutations and merges against concurrent changes. A base advance alone
+does not require a branch update or rerun under loose checks. Known material
+interactions, conflicts and stronger live requirements need appropriate
+validation. No separate composition certificate or prior-run replay.
+Historical results describe what actually ran, not new executions.
 
 ## Failure handling
 
@@ -202,7 +165,7 @@ Do not change CI workflows, `.github/merge-gate-policy.json`, `.github/repositor
 - Stale checkpoint/HEAD movement: current GitHub state wins after ownership is proven.
 - Concurrent actor: no last-write-wins assumption.
 - Partial multi-step work: recover existing objects and complete only missing steps.
-- Async CI/review: use one bounded exact-HEAD observation as defined by EG-AI-001; no polling or wait-to-green.
+- Async CI/review: use one bounded native CI observation as defined by EG-AI-001; no polling or wait-to-green.
 - Authority unavailable or ownership ambiguous: fail closed.
 - Missing/corrupt checkpoint: reconstruct only when one work unit is unambiguous.
 

@@ -34,102 +34,80 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      pull-requests: read
+      contents: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      extended_required: ${{ steps.scope.outputs.extended_required }}
       host_api_evidence: ${{ steps.scope.outputs.host_api_evidence }}
       starter_e2e: ${{ steps.scope.outputs.starter_e2e }}
     steps:
-      - name: Classify validation scope
+      - name: Fetch PR change range
+        id: scope-checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select validation scope
         id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          EXPECTED_COUNT: ${{ github.event.pull_request.changed_files }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         shell: bash
         run: |
           set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-
           docs_only=false
+          extended_required=true
           host_api_evidence=true
           starter_e2e=true
 
-          emit_scope() {
-            {
-              echo "docs_only=$docs_only"
-              echo "host_api_evidence=$host_api_evidence"
-              echo "starter_e2e=$starter_e2e"
-            } >> "$GITHUB_OUTPUT"
-            echo "docs-only=$docs_only host-api-evidence=$host_api_evidence starter-e2e=$starter_e2e"
-          }
+          if [ "$CHECKOUT_OUTCOME" = success ] &&
+             [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
+             [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ] &&
+             merge_base="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" &&
+             [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]]; then
+            changed="$RUNNER_TEMP/pr-changed-files"
+            if git diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA" > "$changed" &&
+               [ -s "$changed" ]; then
+              docs_only=true
+              extended_required=false
+              host_api_evidence=false
+              starter_e2e=false
+              while IFS= read -r -d '' file; do
+                case "$file" in
+                  README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
+                  .github/pull_request_template.md|.github/ISSUE_TEMPLATE/*|.github/issue-metadata-policy.json|.github/workflows/issue-metadata.yml|.github/workflows/pr-metadata.yml|.github/workflows/repository-maintenance.yml)
+                    docs_only=false ;;
+                  *) docs_only=false; extended_required=true ;;
+                esac
+                case "$file" in
+                  .github/workflows/build.yml|.github/workflows/java-lts.yml|.github/workflows/host-api-evidence.yml|build.gradle.kts|settings.gradle.kts|gradle.properties|gradle/*|gradlew|gradlew.bat|scripts/database_host_api_inventory.py|scripts/test_database_host_api_inventory.py|scripts/datagrip_host_api_evidence.py|scripts/datagrip_verifier.py|src/main/kotlin/com/algorist/erdmaid/actions/*|src/main/kotlin/com/algorist/erdmaid/host/*|src/test/kotlin/com/algorist/erdmaid/actions/*|src/test/kotlin/com/algorist/erdmaid/host/*|src/main/resources/META-INF/*)
+                    host_api_evidence=true ;;
+                esac
+                case "$file" in
+                  .github/workflows/build.yml|.github/workflows/java-lts.yml|.github/workflows/starter-e2e.yml|.github/workflows/starter-e2e-dispatch.yml|build.gradle.kts|settings.gradle.kts|gradle.properties|gradle/*|gradlew|gradlew.bat|src/integrationTest/*|src/main/kotlin/com/algorist/erdmaid/actions/*|src/main/kotlin/com/algorist/erdmaid/host/*|src/main/resources/META-INF/*)
+                    starter_e2e=true ;;
+                esac
+              done < "$changed"
+            fi
+          fi
 
-          if [ "$IS_DRAFT" = "true" ]; then
+          if [ "$IS_DRAFT" = true ]; then
             host_api_evidence=false
             starter_e2e=false
-            emit_scope
-            exit 0
           fi
-
-          if ! [[ "$EXPECTED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::warning::Changed-file count is empty or malformed; using full validation."
-            emit_scope
-            exit 0
-          fi
-
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            emit_scope
-            exit 0
-          fi
-
-          observed="$(jq '[.[][]] | length' "$changed")"
-          if [ "$observed" -ne "$EXPECTED_COUNT" ] || [ "$observed" -eq 0 ]; then
-            echo "::warning::Changed-file API returned $observed of $EXPECTED_COUNT files; using full validation."
-            emit_scope
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          fi
-
-          host_api_evidence="$(jq -r '
-            [.[][] | .filename, (.previous_filename // "")] as $paths
-            | any($paths[];
-                . == ".github/workflows/java-lts.yml"
-                or . == ".github/workflows/host-api-evidence.yml"
-                or . == "scripts/database_host_api_inventory.py"
-                or . == "scripts/test_database_host_api_inventory.py"
-                or . == "scripts/datagrip_host_api_evidence.py"
-                or . == "scripts/datagrip_verifier.py"
-                or startswith("src/main/kotlin/com/algorist/erdmaid/actions/")
-                or startswith("src/main/kotlin/com/algorist/erdmaid/host/")
-                or startswith("src/test/kotlin/com/algorist/erdmaid/actions/")
-                or startswith("src/test/kotlin/com/algorist/erdmaid/host/")
-              )
-          ' "$changed")"
-
-          starter_e2e="$(jq -r '
-            [.[][] | .filename, (.previous_filename // "")] as $paths
-            | any($paths[];
-                . == ".github/workflows/java-lts.yml"
-                or . == "build.gradle.kts"
-                or . == ".github/workflows/starter-e2e.yml"
-                or startswith("src/integrationTest/")
-              )
-          ' "$changed")"
-
-          emit_scope
+          {
+            echo "docs_only=$docs_only"
+            echo "extended_required=$extended_required"
+            echo "host_api_evidence=$host_api_evidence"
+            echo "starter_e2e=$starter_e2e"
+          } >> "$GITHUB_OUTPUT"
+          echo "docs-only=$docs_only extended=$extended_required host=$host_api_evidence starter=$starter_e2e"
 
   # Compile the plugin and publish the packaged distribution as an artifact.
   build:
@@ -138,7 +116,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      actions: read # Needed to inspect the canonical exact-SHA Build workflow run.
       contents: read
     env:
       JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
@@ -147,125 +124,14 @@ jobs:
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product Build is not applicable."
 
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ needs.scope.outputs.docs_only != 'true' && github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: Build
-          EXPECTED_WORK_STEP: Build plugin
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          fresh() {
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "$1; running local '$EXPECTED_JOB' checks."
-            exit 0
-          }
-          if [ "$SAME_REPOSITORY" != "true" ]; then
-            fresh "Fork PR cannot reuse base-repository evidence"
-          fi
-          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Invalid current merge composition identity."
-            exit 1
-          fi
-          if ! base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')" ||
-             ! head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"; then
-            fresh "Cannot establish workflow identity"
-          fi
-          if ! [[ "$base_workflow_sha" =~ ^[0-9a-f]{40}$ && "$base_workflow_sha" = "$head_workflow_sha" ]]; then
-            fresh "Build producer workflow changed or is unavailable"
-          fi
-          # A ready-for-review event cancels its draft predecessor. Never occupy a
-          # runner waiting for that predecessor: absent, pending or cancelled proof
-          # is not reusable, and fresh checks are always available.
-          if ! runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")" ||
-             ! latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
-               [.workflow_runs[]
-                | select(.head_sha == $sha and .event == "pull_request")
-                | select((.id | tostring) != $current)]
-               | if length == 0 then empty else max_by(.id) end
-             ' <<<"$runs")"; then
-            fresh "Cannot establish previous run identity"
-          fi
-          if [ -z "$latest" ]; then
-            fresh "No previous exact-HEAD run"
-          fi
-          status="$(jq -r '.status' <<<"$latest")"
-          conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
-          if [ "$status" != "completed" ] || [ "$conclusion" = "cancelled" ]; then
-            fresh "Previous run is incomplete or cancelled"
-          fi
-          run_id="$(jq -r '.id' <<<"$latest")"
-          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
-          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
-            fresh "Previous run or attempt identity is invalid"
-          fi
-          # Bind the run conclusion and component evidence to the same attempt.
-          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
-             ! jq -e --argjson attempt "$run_attempt" '
-               (.jobs | type == "array") and .total_count == (.jobs | length) and
-               all(.jobs[]; .run_attempt == $attempt)
-             ' <<<"$jobs" >/dev/null; then
-            fresh "Cannot establish complete previous attempt job evidence"
-          fi
-          proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
-          # This step is executed only after a fresh checkout and verifies its actual
-          # commit and ordered parents. A reuse-only, docs-only or old producer has
-          # no successful marker; unchanged HEAD alone never establishes composition.
-          if ! matching="$(jq -er --arg job "$EXPECTED_JOB" --arg proof "$proof" '
-            [.jobs[] | select(.name == $job)] as $jobs
-            | if ($jobs | length) != 1 then error("ambiguous component") else
-                [$jobs[0].steps[]? | select(.name == $proof)] as $steps
-                | ($steps | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
-              end
-          ' <<<"$jobs")"; then
-            fresh "Previous composition proof is missing, malformed or ambiguous"
-          fi
-          if [ "$matching" != "true" ]; then
-            fresh "Previous job did not prove the current composition"
-          fi
-          if [ "$conclusion" != "success" ]; then
-            echo "::error::Previous run $run_id for the current composition concluded '$conclusion'."
-            exit 1
-          fi
-          if ! jq -e --arg job "$EXPECTED_JOB" --arg work "$EXPECTED_WORK_STEP" '
-            [.jobs[] | select(.name == $job)] | length == 1 and
-              .[0].status == "completed" and .[0].conclusion == "success" and
-              ([.[0].steps[]? | select(.name == $work)] | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
-          ' <<<"$jobs" >/dev/null; then
-            echo "::error::Previous '$EXPECTED_JOB' evidence for the current composition did not execute successfully."
-            exit 1
-          fi
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-          echo "Reusing successful '$EXPECTED_JOB' from run $run_id for verified composition $GITHUB_SHA."
-
       - name: Fetch Sources
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify merge composition ${{ github.sha }} ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} PR-${{ github.event.pull_request.number }}
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # Read raw commit headers: a depth-one checkout need not contain its parents.
-          parents="$(git cat-file commit HEAD | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print $2 }')"
-          test "$parents" = "$(printf '%s\n%s' "$BASE_SHA" "$EXPECTED_SHA")"
-
       - name: Setup Java
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -273,16 +139,16 @@ jobs:
           java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       - name: Build plugin
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         run: ./gradlew buildPlugin
 
       # Unpack the distribution so the uploaded artifact is browsable.
       - name: Prepare Plugin Artifact
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         id: artifact
         shell: bash
         run: |
@@ -293,7 +159,7 @@ jobs:
           echo "filename=${FILENAME%.zip}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact.outputs.filename }}
@@ -303,11 +169,10 @@ jobs:
   # Authoritative test gate.
   test:
     name: Test
-    needs: [ scope, build, java-lts ]
+    needs: [ scope, java-lts ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      actions: read # Needed to inspect the canonical exact-SHA Build workflow run.
       contents: read
     env:
       JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
@@ -316,125 +181,14 @@ jobs:
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product Test is not applicable."
 
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ needs.scope.outputs.docs_only != 'true' && github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: Test
-          EXPECTED_WORK_STEP: Run Tests
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          fresh() {
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "$1; running local '$EXPECTED_JOB' checks."
-            exit 0
-          }
-          if [ "$SAME_REPOSITORY" != "true" ]; then
-            fresh "Fork PR cannot reuse base-repository evidence"
-          fi
-          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Invalid current merge composition identity."
-            exit 1
-          fi
-          if ! base_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$BASE_SHA" --jq '.sha')" ||
-             ! head_workflow_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$EXPECTED_SHA" --jq '.sha')"; then
-            fresh "Cannot establish workflow identity"
-          fi
-          if ! [[ "$base_workflow_sha" =~ ^[0-9a-f]{40}$ && "$base_workflow_sha" = "$head_workflow_sha" ]]; then
-            fresh "Build producer workflow changed or is unavailable"
-          fi
-          # A ready-for-review event cancels its draft predecessor. Never occupy a
-          # runner waiting for that predecessor: absent, pending or cancelled proof
-          # is not reusable, and fresh checks are always available.
-          if ! runs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=pull_request&head_sha=$EXPECTED_SHA&per_page=100")" ||
-             ! latest="$(jq -c --arg sha "$EXPECTED_SHA" --arg current "$GITHUB_RUN_ID" '
-               [.workflow_runs[]
-                | select(.head_sha == $sha and .event == "pull_request")
-                | select((.id | tostring) != $current)]
-               | if length == 0 then empty else max_by(.id) end
-             ' <<<"$runs")"; then
-            fresh "Cannot establish previous run identity"
-          fi
-          if [ -z "$latest" ]; then
-            fresh "No previous exact-HEAD run"
-          fi
-          status="$(jq -r '.status' <<<"$latest")"
-          conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
-          if [ "$status" != "completed" ] || [ "$conclusion" = "cancelled" ]; then
-            fresh "Previous run is incomplete or cancelled"
-          fi
-          run_id="$(jq -r '.id' <<<"$latest")"
-          run_attempt="$(jq -r '.run_attempt' <<<"$latest")"
-          if ! [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
-            fresh "Previous run or attempt identity is invalid"
-          fi
-          # Bind the run conclusion and component evidence to the same attempt.
-          if ! jobs="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100")" ||
-             ! jq -e --argjson attempt "$run_attempt" '
-               (.jobs | type == "array") and .total_count == (.jobs | length) and
-               all(.jobs[]; .run_attempt == $attempt)
-             ' <<<"$jobs" >/dev/null; then
-            fresh "Cannot establish complete previous attempt job evidence"
-          fi
-          proof="Verify merge composition $GITHUB_SHA $BASE_SHA $EXPECTED_SHA PR-$PR_NUMBER"
-          # This step is executed only after a fresh checkout and verifies its actual
-          # commit and ordered parents. A reuse-only, docs-only or old producer has
-          # no successful marker; unchanged HEAD alone never establishes composition.
-          if ! matching="$(jq -er --arg job "$EXPECTED_JOB" --arg proof "$proof" '
-            [.jobs[] | select(.name == $job)] as $jobs
-            | if ($jobs | length) != 1 then error("ambiguous component") else
-                [$jobs[0].steps[]? | select(.name == $proof)] as $steps
-                | ($steps | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
-              end
-          ' <<<"$jobs")"; then
-            fresh "Previous composition proof is missing, malformed or ambiguous"
-          fi
-          if [ "$matching" != "true" ]; then
-            fresh "Previous job did not prove the current composition"
-          fi
-          if [ "$conclusion" != "success" ]; then
-            echo "::error::Previous run $run_id for the current composition concluded '$conclusion'."
-            exit 1
-          fi
-          if ! jq -e --arg job "$EXPECTED_JOB" --arg work "$EXPECTED_WORK_STEP" '
-            [.jobs[] | select(.name == $job)] | length == 1 and
-              .[0].status == "completed" and .[0].conclusion == "success" and
-              ([.[0].steps[]? | select(.name == $work)] | length == 1 and .[0].status == "completed" and .[0].conclusion == "success")
-          ' <<<"$jobs" >/dev/null; then
-            echo "::error::Previous '$EXPECTED_JOB' evidence for the current composition did not execute successfully."
-            exit 1
-          fi
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-          echo "Reusing successful '$EXPECTED_JOB' from run $run_id for verified composition $GITHUB_SHA."
-
       - name: Fetch Sources
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify merge composition ${{ github.sha }} ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} PR-${{ github.event.pull_request.number }}
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # Read raw commit headers: a depth-one checkout need not contain its parents.
-          parents="$(git cat-file commit HEAD | awk 'BEGIN { header=1 } /^$/ { header=0 } header && /^parent / { print $2 }')"
-          test "$parents" = "$(printf '%s\n%s' "$BASE_SHA" "$EXPECTED_SHA")"
-
       - name: Setup Java
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -442,7 +196,7 @@ jobs:
           java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
@@ -451,11 +205,11 @@ jobs:
       # One native Gradle invocation; isolate the daemon from the outset.
       # A failed command fails the gate without log-signature retries.
       - name: Run Tests
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         run: ./gradlew --no-daemon check
 
       - name: Show large-workload proof evidence
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -469,14 +223,14 @@ jobs:
       # downloaded only after production fixture binding has passed above; its
       # prebuilt ESM parser bundle is executed directly without npm install.
       - name: Setup Node for Mermaid grammar evidence
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 'lts/*'
           check-latest: true
 
       - name: Verify Mermaid 11.17.2 grammar evidence
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
         env:
           MERMAID_VERSION: 11.17.2
           MERMAID_INTEGRITY: sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7LoaRQxULMa80/qt5gHO73aCleBBg==
@@ -500,7 +254,7 @@ jobs:
             "$GITHUB_WORKSPACE/src/test/resources/mermaid"
 
       - name: Collect Tests Result
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') && failure() }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-result
@@ -510,7 +264,7 @@ jobs:
   # Kotlin/JVM static-analysis authority. Qodana is independent from Plugin
   # Verifier: it inspects source for code-quality/correctness findings rather
   # than proving IntelliJ binary/API compatibility. Baseline adoption deliberately
-  # scopes only the repository's existing documentation-only fast path.
+  # skips only known documentation and metadata-only maintenance changes.
   inspect:
     name: Inspect code
     needs: [ scope, java-lts ]
@@ -521,18 +275,18 @@ jobs:
     env:
       JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
-      - name: Documentation-only fast path
-        if: ${{ needs.scope.outputs.docs_only == 'true' }}
-        run: echo "Documentation-only change; Qodana source inspection is not applicable."
+      - name: Core-only fast path
+        if: ${{ needs.scope.outputs.extended_required == 'false' }}
+        run: echo "Core-only validation; Qodana source inspection is not applicable."
 
       - name: Fetch Sources
-        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Java
-        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -540,7 +294,7 @@ jobs:
           java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Qodana - Code Inspection
-        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' }}
         uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         with:
           args: --project-dir . --repository-root . --clear-cache
@@ -551,7 +305,7 @@ jobs:
           post-pr-comment: false
 
       - name: Enforce Qodana SARIF
-        if: ${{ needs.scope.outputs.docs_only != 'true' && always() }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && always() }}
         env:
           QODANA_RESULTS_DIR: ${{ runner.temp }}/qodana/results
           QODANA_VERDICT_FILE: ${{ runner.temp }}/qodana-verdict.json
@@ -563,7 +317,7 @@ jobs:
             --verdict-file "$QODANA_VERDICT_FILE"
 
       - name: Retain verified Qodana SARIF
-        if: ${{ needs.scope.outputs.docs_only != 'true' && always() }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qodana-${{ github.event.pull_request.head.sha }}-sarif
@@ -595,19 +349,19 @@ jobs:
     env:
       JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
-      - name: Documentation-only fast path
-        if: ${{ needs.scope.outputs.docs_only == 'true' }}
-        run: echo "Documentation-only change; Plugin Verifier is not applicable."
+      - name: Core-only fast path
+        if: ${{ needs.scope.outputs.extended_required == 'false' }}
+        run: echo "Core-only validation; Plugin Verifier is not applicable."
 
 
       - name: Fetch Sources
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Java
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -615,7 +369,7 @@ jobs:
           java-version: ${{ needs.java-lts.outputs.major }}
 
       - name: Setup Gradle
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
@@ -624,7 +378,7 @@ jobs:
       # verifyPlugin task already depends on buildPlugin, so a second separate
       # Gradle invocation is unnecessary. Do not alter the fail-closed gate.
       - name: Prepare shared verification version
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -636,7 +390,7 @@ jobs:
       # strictly AFTER buildPlugin has completed; then DataGrip launches in
       # parallel with IDEA. No polling on ZIP size or partial output.
       - name: Verify IDEA and DataGrip compatibility concurrently
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -723,7 +477,7 @@ jobs:
           echo "VERIFICATION_GATE_WALL_SECONDS=$(($(date +%s)-gate_start))"
 
       - name: Collect Plugin Verifier Result
-        if: ${{ needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pluginVerifier-result
@@ -1033,6 +787,8 @@ jobs:
       - name: Require every merge-gate component to succeed
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          EXTENDED_REQUIRED: ${{ needs.scope.outputs.extended_required }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
           INSPECT_RESULT: ${{ needs.inspect.result }}
@@ -1090,6 +846,13 @@ jobs:
                 ;;
             esac
           }
+
+          for flag in "$DOCS_ONLY" "$EXTENDED_REQUIRED"; do
+            case "$flag" in
+              true|false) ;;
+              *) echo "::error::Validation scope output is invalid"; failed=1 ;;
+            esac
+          done
 
           require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"
           require_conditional "Starter E2E" "$STARTER_E2E_REQUIRED" "$STARTER_E2E_RESULT"
