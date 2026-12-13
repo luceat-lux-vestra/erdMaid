@@ -151,11 +151,16 @@ For create operations, search/read before retrying. For ref movement, re-read an
 ## Current PR state and concurrent work
 
 Use live GitHub mergeability, required checks and local product gates. Guard
-branch mutations and merges against concurrent changes. A base advance alone
-does not require a branch update or rerun under loose checks. Known material
-interactions, conflicts and stronger live requirements need appropriate
-validation. No separate composition certificate or prior-run replay.
-Historical results describe what actually ran, not new executions.
+branch mutations and merges against concurrent changes. Before merge, assess
+changes on the current base since the validated base for interactions with
+the PR. A base advance alone neither establishes the composed tree's
+correctness nor authorizes merge; under loose checks it does not automatically
+require a branch update or rerun. Revalidate material interactions and stop
+when material interaction risk remains unknown. Conflicts and stronger live
+requirements must be addressed. No mandatory separate composition certificate
+or blanket prior-run replay; obtain current-composition evidence when needed
+to resolve a material risk. Historical results describe what actually ran,
+not new executions.
 
 ## Failure handling
 
