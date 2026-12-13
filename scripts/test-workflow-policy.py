@@ -95,7 +95,7 @@ def write_ephemeral_fixture(root, owner="issue #201", retire="remove when bounde
 
 
 def check_qodana_full_provenance_binding(root):
-    path = os.path.join(root, ".github", "workflows", "qodana-full.yml")
+    path = os.path.join(root, ".github", "workflows", "qodana-scan.yml")
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     if re.search(r'"qodana_action":\s*"JetBrains/qodana-action@[0-9a-f]{40}"', text):
@@ -201,54 +201,63 @@ def main():
         "merge gate missing component",
         lambda root: replace(
             os.path.join(root, ".github/workflows/build.yml"),
-            "    needs: [ scope, build, test, inspect, verify, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]\n",
             "    needs: [ scope, build, test, verify, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]\n",
+            "    needs: [ scope, build, test, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]\n",
         ),
         "expected needs",
     )
     expect_success(
-        "inspect job accepts immutable Qodana release advancement",
+        "shared scanner accepts immutable Qodana release advancement",
         lambda root: replace_regex(
-            os.path.join(root, ".github/workflows/build.yml"),
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
             r"^        uses: JetBrains/qodana-action@[0-9a-f]{40} # v[^\n]+$",
             "        uses: JetBrains/qodana-action@" + ("f" * 40) + " # v2099.1.2",
         ),
     )
     expect_failure(
-        "inspect job missing pinned Qodana action",
+        "shared scanner missing pinned Qodana action",
         lambda root: replace_regex(
-            os.path.join(root, ".github/workflows/build.yml"),
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
             r"^        uses: JetBrains/qodana-action@[0-9a-f]{40} # v[^\n]+$",
             "        run: echo qodana-removed",
         ),
-        "Inspect code contract missing",
+        "required Qodana scanner contract missing",
     )
     expect_failure(
-        "inspect job missing SARIF verifier",
+        "shared scanner missing SARIF verifier",
         lambda root: replace(
-            os.path.join(root, ".github/workflows/build.yml"),
-            "          python3 .github/scripts/check-qodana-sarif.py \\\n",
-            "          python3 -c 'print(\"verifier removed\")' \\\n",
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
+            "python3 .github/scripts/check-qodana-sarif.py",
+            "python3 -c 'print(0)'",
         ),
-        "Inspect code contract missing",
+        "required Qodana scanner contract missing",
     )
     expect_failure(
-        "merge gate missing inspect result env",
+        "release bypasses Qodana dependency",
         lambda root: replace(
-            os.path.join(root, ".github/workflows/build.yml"),
-            "          INSPECT_RESULT: ${{ needs.inspect.result }}\n",
+            os.path.join(root, ".github/workflows/release.yml"),
+            "needs: [ codeql_preflight, qodana_preflight, java-lts ]",
+            "needs: [ codeql_preflight, java-lts ]",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "manual candidate bypasses Qodana dependency",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/marketplace-candidate.yml"),
+            "needs: [ java-lts, qodana_preflight ]",
+            "needs: [ java-lts ]",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release accepts mismatched Qodana source",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            ' || "$tag_sha" != "$QODANA_SOURCE_SHA"',
             "",
         ),
-        "must expose Inspect code result",
-    )
-    expect_failure(
-        "merge gate missing inspect aggregation",
-        lambda root: replace(
-            os.path.join(root, ".github/workflows/build.yml"),
-            '            "Inspect code=$INSPECT_RESULT" \\\n',
-            "",
-        ),
-        "must aggregate Inspect code result",
+        "required Qodana release preflight",
     )
     expect_failure(
         "merge gate missing dependency-submission result env",
@@ -298,9 +307,9 @@ def main():
     expect_failure(
         "Qodana workflow overrides native linter config",
         lambda root: replace(
-            os.path.join(root, ".github/workflows/build.yml"),
-            "args: --project-dir . --repository-root . --clear-cache",
-            "args: --project-dir . --repository-root . --image jetbrains/qodana-jvm-community:latest --clear-cache",
+            os.path.join(root, ".github/workflows/qodana-scan.yml"),
+            "args: --project-dir .qodana-source --repository-root .qodana-source --clear-cache",
+            "args: --project-dir .qodana-source --repository-root .qodana-source --image jetbrains/qodana-jvm-community:latest --clear-cache",
         ),
         "duplicates Qodana linter authority",
     )
@@ -376,8 +385,8 @@ def main():
     )
     expect_failure(
         "historical Qodana uses candidate selector",
-        lambda root: replace(os.path.join(root, ".github/workflows/qodana-full.yml"),
-                             "java-version: ${{ needs.java-lts.outputs.major }}", "java-version-file: .qodana-source/.java-version"),
+        lambda root: replace(os.path.join(root, ".github/workflows/qodana-scan.yml"),
+                             "java-version: ${{ inputs.java_lts }}", "java-version-file: .qodana-source/.java-version"),
         "Java lifecycle resolver/patch policy drift",
     )
     expect_failure(

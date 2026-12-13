@@ -8,17 +8,18 @@
       "id": "java-lts-major",
       "source": ".github/workflows/java-lts.yml",
       "source_paths": [
-        ".github/workflows/java-lts.yml",
         ".github/workflows/build.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
         ".github/workflows/gradle-cache-seed.yml",
         ".github/workflows/host-api-evidence.yml",
+        ".github/workflows/java-lts.yml",
         ".github/workflows/marketplace-candidate.yml",
         ".github/workflows/qodana-full.yml",
+        ".github/workflows/qodana-scan.yml",
         ".github/workflows/release.yml",
-        ".github/workflows/starter-e2e.yml",
-        ".github/workflows/starter-e2e-dispatch.yml"
+        ".github/workflows/starter-e2e-dispatch.yml",
+        ".github/workflows/starter-e2e.yml"
       ],
       "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
@@ -36,7 +37,8 @@
       "source_paths": [
         ".github/workflows/build.yml",
         ".github/workflows/dependency-submission.yml",
-        ".github/workflows/qodana-full.yml"
+        ".github/workflows/qodana-full.yml",
+        ".github/workflows/qodana-scan.yml"
       ],
       "strategy": "UPDATE_PR",
       "authority": "https://github.com/actions/runner-images",

@@ -49,8 +49,12 @@ class MarketplaceReleaseTest(unittest.TestCase):
     def test_new_marketplace_publication_requires_codeql(self):
         prerequisite, publisher = self.workflow.split("\n  publish:\n", 1)
         self.assertIn("  codeql_preflight:", prerequisite)
+        self.assertIn("  qodana_preflight:", prerequisite)
+        self.assertIn("uses: $/.github/workflows/qodana-scan.yml", prerequisite)
+        self.assertIn("candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}", prerequisite)
+        self.assertIn('"$tag_sha" != "$QODANA_SOURCE_SHA"', publisher)
         self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", publisher),
-                         ["[ codeql_preflight, java-lts ]"])
+                         ["[ codeql_preflight, qodana_preflight, java-lts ]"])
         self.assertEqual(prerequisite.count("    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n"), 1)
         self.assertIn("java-version: ${{ needs.java-lts.outputs.major }}", publisher)
         self.assertIn("Run trusted exact-source CodeQL reuse/dispatch/join/wait", prerequisite)

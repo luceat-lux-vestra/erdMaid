@@ -25,6 +25,8 @@ jobs:
 
   codeql_preflight:
     name: Release CodeQL preflight
+    outputs:
+      candidate_sha: ${{ steps.candidate.outputs.sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -39,6 +41,15 @@ jobs:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Record release source identity
+        id: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
       - name: Fetch current protected-main preflight verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,8 +92,18 @@ jobs:
           python3 .trusted-codeql-preflight/scripts/release_codeql_gate.py \
             --sha "$candidate_sha" --tag "$RELEASE_TAG"
 
-  publish:
+  qodana_preflight:
+    name: Release Qodana preflight
     needs: [ codeql_preflight, java-lts ]
+    uses: $/.github/workflows/qodana-scan.yml
+    permissions:
+      contents: read
+    with:
+      java_lts: ${{ needs.java-lts.outputs.major }}
+      candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}
+
+  publish:
+    needs: [ codeql_preflight, qodana_preflight, java-lts ]
     name: Publish signed plugin
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -107,6 +128,8 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CODEQL_SOURCE_SHA: ${{ needs.codeql_preflight.outputs.candidate_sha }}
+          QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -119,6 +142,10 @@ jobs:
 
           tag_sha="$(git rev-parse HEAD)"
           [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$tag_sha" != "$CODEQL_SOURCE_SHA" || "$tag_sha" != "$QODANA_SOURCE_SHA" ]]; then
+            echo "::error::Release source differs from required scan source."
+            exit 1
+          fi
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$tag_sha" origin/main || {
             echo "::error::Release tag is not reachable from reviewed main."

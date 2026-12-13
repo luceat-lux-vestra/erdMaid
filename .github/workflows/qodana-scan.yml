@@ -1,0 +1,226 @@
+# Shared nonpublishing full scanner. Same-repository calls use caller revision.
+name: Qodana exact source inspection
+
+on:
+  workflow_call:
+    inputs:
+      java_lts:
+        required: true
+        type: string
+      candidate_sha:
+        required: true
+        type: string
+    outputs:
+      candidate_sha:
+        description: Exact source SHA from successful SARIF and provenance retention
+        value: ${{ jobs.full-scan.outputs.candidate_sha }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qodana-scan-${{ inputs.candidate_sha }}
+  cancel-in-progress: false
+
+jobs:
+  full-scan:
+    name: Qodana full scan
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      candidate_sha: ${{ steps.verified.outputs.candidate_sha }}
+    env:
+      JAVA_LTS_MAJOR: ${{ inputs.java_lts }}
+      EXPECTED_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - name: Checkout exact trusted workflow policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact protected-main candidate
+        env:
+          MAINTENANCE_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MAINTENANCE_SHA"
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != release || ! "$GITHUB_REF" =~ ^refs/tags/v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::Qodana requires protected main or an exact stable release event."
+              exit 1
+            fi
+          fi
+          if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::candidate_sha must be a full lowercase commit SHA."
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$MAINTENANCE_SHA" origin/main || {
+            echo "::error::Qodana workflow policy is not reachable from protected main."
+            exit 1
+          }
+          if ! git cat-file -e "$EXPECTED_SHA^{commit}"; then
+            echo "::error::candidate_sha is not available as a commit."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$EXPECTED_SHA" origin/main; then
+            echo "::error::candidate_sha is not reachable from protected main."
+            exit 1
+          fi
+
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          path: .qodana-source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .qodana-source rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -s .qodana-source/qodana.yml
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          check-latest: true
+          java-version: ${{ inputs.java_lts }}
+
+      - name: Qodana - Full Code Inspection
+        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
+        with:
+          args: --project-dir .qodana-source --repository-root .qodana-source --clear-cache
+          pr-mode: false
+          use-caches: false
+          upload-result: true
+          artifact-name: qodana-report
+          use-annotations: false
+          post-pr-comment: false
+
+      - name: Enforce full Qodana SARIF
+        if: ${{ always() }}
+        env:
+          QODANA_RESULTS_DIR: ${{ runner.temp }}/qodana/results
+          QODANA_VERDICT_FILE: ${{ runner.temp }}/qodana-verdict.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/check-qodana-sarif.py \
+            --sarif-file "$QODANA_RESULTS_DIR/qodana.sarif.json" \
+            --verdict-file "$QODANA_VERDICT_FILE"
+
+      - name: Retain verified original Qodana SARIF
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qodana-${{ env.EXPECTED_SHA }}-sarif
+          path: ${{ runner.temp }}/qodana/results/qodana.sarif.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Record exact-source Qodana provenance
+        env:
+          QODANA_RESULTS_DIR: ${{ runner.temp }}/qodana/results
+          QODANA_VERDICT_FILE: ${{ runner.temp }}/qodana-verdict.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = os.environ["EXPECTED_SHA"]
+          checkout = subprocess.check_output(
+              ["git", "-C", ".qodana-source", "rev-parse", "HEAD"], text=True
+          ).strip()
+          if checkout != source:
+              raise SystemExit("Qodana checkout diverges from selected source SHA")
+
+          sarif = Path(os.environ["QODANA_RESULTS_DIR"]) / "qodana.sarif.json"
+          verdict_path = Path(os.environ["QODANA_VERDICT_FILE"])
+          if not sarif.is_file() or not verdict_path.is_file():
+              raise SystemExit("Verified Qodana evidence is incomplete")
+
+          verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
+          if verdict.get("high_critical") != 0:
+              raise SystemExit("Qodana provenance cannot record a rejected High/Critical verdict")
+
+          config = Path(".qodana-source/qodana.yml")
+          config_text = config.read_text(encoding="utf-8")
+          linters = re.findall(
+              r"^linter:[ \t]*(jetbrains/qodana-jvm-community:[0-9]{4}\.[0-9]+(?:\.[0-9]+)?)[ \t]*$",
+              config_text, re.MULTILINE,
+          )
+          if len(linters) != 1 or len(re.findall(r"^linter[ \t]*:", config_text, re.MULTILINE)) != 1:
+              raise SystemExit("Expected one explicit versioned JVM Community linter in exact source config")
+          qodana_image = linters[0]
+          workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
+          workflow_source = subprocess.check_output(
+              ["git", "show", f"{workflow_sha}:.github/workflows/qodana-scan.yml"],
+              text=True,
+          )
+          uses_key = "u" + "ses"
+          action_refs = re.findall(
+              rf"^\s*{uses_key}:\s*(JetBrains/qodana-action@[0-9a-f]{{40}})\s+#\s+v[^\s]+\s*$",
+              workflow_source,
+              re.MULTILINE,
+          )
+          if len(action_refs) != 1:
+              raise SystemExit(
+                  f"Expected exactly one immutable Qodana action ref in workflow source, got {len(action_refs)}"
+              )
+          qodana_action = action_refs[0]
+          payload = {
+              "schema": 1,
+              "candidate_sha": source,
+              "checkout_sha": checkout,
+              "event_name": os.environ["GITHUB_EVENT_NAME"],
+              "event_sha": os.environ["GITHUB_SHA"],
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "workflow_ref": os.environ["GITHUB_WORKFLOW_REF"],
+              "scanner_workflow": ".github/workflows/qodana-scan.yml",
+              "workflow_sha": workflow_sha,
+              "qodana_action": qodana_action,
+              "qodana_image": qodana_image,
+              "profile": "qodana.recommended",
+              "severity_gate": ["High", "Critical"],
+              "high_critical": verdict["high_critical"],
+              "total_results": verdict["results"],
+              "sarif_sha256": hashlib.sha256(sarif.read_bytes()).hexdigest(),
+              "qodana_config_sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
+          }
+          Path("qodana-source-manifest.json").write_text(
+              json.dumps(payload, sort_keys=True, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload exact-source Qodana provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qodana-source-${{ env.EXPECTED_SHA }}
+          path: qodana-source-manifest.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Bind successful scan to caller source
+        id: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .qodana-source rev-parse HEAD)" = "$EXPECTED_SHA"
+          printf 'candidate_sha=%s\n' "$EXPECTED_SHA" >> "$GITHUB_OUTPUT"

@@ -25,7 +25,7 @@ diagnostic path. It:
 
 - runs only from exact `main`;
 - accepts an explicit stable SemVer;
-- builds, tests, verifies IDEA/DataGrip compatibility, and inspects the ZIP;
+- requires the shared full Qodana preflight against the exact main SHA, then builds, tests, verifies IDEA/DataGrip compatibility, and inspects the ZIP;
 - has no Marketplace token or signing secrets;
 - never invokes `publishPlugin`, `signPlugin`, or `verifyPluginSignature`;
 - emits `publicationMode=candidate-only`, `authorSigned=false`, and
@@ -41,11 +41,11 @@ Normal publication is triggered by a published GitHub Release whose tag is stabl
 For recovery of an already-published GitHub Release after a fail-closed workflow defect, the same
 protected-main workflow also exposes an explicit `workflow_dispatch` input containing that existing
 stable release tag. Recovery does not create, move, or replace a tag and must pass the same release
-identity, reviewed-main ancestry, CodeQL, rebuild/verifier, signing, publication-lock, and Marketplace
+identity, reviewed-main ancestry, CodeQL, Qodana, rebuild/verifier, signing, publication-lock, and Marketplace
 checks as the normal release event. The effective plugin version is the tag with the leading `v`
 removed.
 
-### CodeQL execution cadence and release preflight
+### CodeQL and Qodana execution cadence and release preflight
 
 Routine PR and `main` push CodeQL scans remain disabled. Full Actions and Java/Kotlin
 CodeQL scans continue on Wednesday's scheduled protected-main run and through
@@ -79,13 +79,26 @@ A new managed Marketplace publication uses a **separate, nonpublishing**
    Reject missing/corrupt/expired evidence or any High/Critical result. Recheck
    tag identity and main ancestry before authorizing downstream publication.
 
-The preflight job holds `contents:read` and `actions:write` only to inspect
-and dispatch the scanner, not signing or publication credentials. The publishing
+The CodeQL preflight job holds `contents:read` and `actions:write` only to inspect
+and dispatch that scanner, not signing or publication credentials. The publishing
 job retains Marketplace signing/publishing authority without `actions:write`.
+
+Routine PR Qodana is disabled. The existing weekly/manual Qodana Full Scan and
+both Marketplace workflows use a single reusable, read-only `qodana-scan.yml`
+implementation with the existing native JVM Community configuration and forwarded
+Java LTS. The release preflight scans the exact commit selected by CodeQL;
+Marketplace Candidate scans the exact main event SHA. Missing, malformed or
+High/Critical SARIF, failed execution, missing retained SARIF/provenance, or a
+mismatched source SHA blocks the downstream job. Both consumers compare the
+successful scanner output to their checkout before build/signing/publication.
+The scanner holds no Marketplace or signing secrets. It does not restore PR
+inspection or introduce a new recurring trigger. Each Marketplace invocation
+runs a fresh full Qodana scan, including an already-completed recovery check;
+no cross-run evidence replay or lookup is needed for this boundary.
 
 **Exposure trade-off:** vulnerabilities can remain undiscovered after a merge until
 the next scheduled/manual scan or first release preflight. For operational
-predictability, run a nonpublishing manual CodeQL scan on the intended exact source
+predictability, run nonpublishing manual CodeQL and Qodana scans on the intended exact source
 before publishing a GitHub Release where possible; automatic preflight provides
 a fallback rather than an exemption from complete evidence.
 
@@ -98,7 +111,7 @@ Marketplace publishing path is gated, not GitHub Release visibility.
 
 For a new publication the workflow, in order:
 
-1. completes the separate nonpublishing release-source/CodeQL preflight and checks recovery classification;
+1. completes the separate nonpublishing release-source/CodeQL and Qodana preflights and checks recovery classification;
 2. reproves release/tag identity, reviewed-main ancestry and no conflicting pending/completed publication identity;
 3. rebuilds the exact tagged source with the exact SemVer;
 4. runs the repository test gate and IDEA/DataGrip verifier gates;
@@ -166,9 +179,9 @@ new attempt. Never move/reuse the existing tag to different source.
 
 1. choose the next stable SemVer greater than the current Marketplace version;
 2. require the target commit to be reviewed and present on `main`;
-3. optionally dispatch and verify a nonpublishing CodeQL scan of the exact protected-main source SHA;
+3. dispatch and verify nonpublishing CodeQL and Qodana scans of the exact protected-main source SHA where possible; mandatory automatic Qodana still runs before managed Marketplace publication;
 4. create protected tag `vMAJOR.MINOR.PATCH` on that exact commit and publish its GitHub Release only after checking the current release-workflow authority;
-5. the Marketplace Release workflow performs the exact-SHA reuse-or-auto-scan preflight, then signed automated publication;
+5. the Marketplace Release workflow performs the exact-SHA CodeQL reuse-or-auto-scan preflight and required full Qodana preflight, then signed automated publication;
 6. verify the Marketplace update and the GitHub Release signed asset after the workflow completes.
 
 Do not manufacture a production release solely as CI evidence.

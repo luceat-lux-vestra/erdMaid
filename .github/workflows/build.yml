@@ -261,71 +261,6 @@ jobs:
           path: build/reports/tests
           if-no-files-found: warn
 
-  # Kotlin/JVM static-analysis authority. Qodana is independent from Plugin
-  # Verifier: it inspects source for code-quality/correctness findings rather
-  # than proving IntelliJ binary/API compatibility. Baseline adoption deliberately
-  # skips only known documentation and metadata-only maintenance changes.
-  inspect:
-    name: Inspect code
-    needs: [ scope, java-lts ]
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    env:
-      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
-    steps:
-      - name: Core-only fast path
-        if: ${{ needs.scope.outputs.extended_required == 'false' }}
-        run: echo "Core-only validation; Qodana source inspection is not applicable."
-
-      - name: Fetch Sources
-        if: ${{ needs.scope.outputs.extended_required == 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Java
-        if: ${{ needs.scope.outputs.extended_required == 'true' }}
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: zulu
-          check-latest: true
-          java-version: ${{ needs.java-lts.outputs.major }}
-
-      - name: Qodana - Code Inspection
-        if: ${{ needs.scope.outputs.extended_required == 'true' }}
-        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
-        with:
-          args: --project-dir . --repository-root . --clear-cache
-          use-caches: false
-          upload-result: true
-          artifact-name: qodana-report
-          use-annotations: false
-          post-pr-comment: false
-
-      - name: Enforce Qodana SARIF
-        if: ${{ needs.scope.outputs.extended_required == 'true' && always() }}
-        env:
-          QODANA_RESULTS_DIR: ${{ runner.temp }}/qodana/results
-          QODANA_VERDICT_FILE: ${{ runner.temp }}/qodana-verdict.json
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/check-qodana-sarif.py \
-            --sarif-file "$QODANA_RESULTS_DIR/qodana.sarif.json" \
-            --verdict-file "$QODANA_VERDICT_FILE"
-
-      - name: Retain verified Qodana SARIF
-        if: ${{ needs.scope.outputs.extended_required == 'true' && always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qodana-${{ github.event.pull_request.head.sha }}-sarif
-          path: ${{ runner.temp }}/qodana/results/qodana.sarif.json
-          if-no-files-found: error
-          retention-days: 30
-
-
   # Authoritative plugin structure + IntelliJ Plugin Verifier gate.
   #
   # Historical evidence: the Verifier downloaded full IDE distributions plus
@@ -779,7 +714,7 @@ jobs:
 
   mergeGate:
     name: Merge Gate
-    needs: [ scope, build, test, inspect, verify, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]
+    needs: [ scope, build, test, verify, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -791,7 +726,6 @@ jobs:
           EXTENDED_REQUIRED: ${{ needs.scope.outputs.extended_required }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          INSPECT_RESULT: ${{ needs.inspect.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           WORKFLOW_STATIC_ANALYSIS_RESULT: ${{ needs.staticAnalysis.result }}
           DEPENDENCY_SUBMISSION_VALIDATION_RESULT: ${{ needs.dependencySubmissionValidation.result }}
@@ -809,7 +743,6 @@ jobs:
             "Validation scope=$SCOPE_RESULT" \
             "Build=$BUILD_RESULT" \
             "Test=$TEST_RESULT" \
-            "Inspect code=$INSPECT_RESULT" \
             "Verify plugin=$VERIFY_RESULT" \
             "Workflow Static Analysis=$WORKFLOW_STATIC_ANALYSIS_RESULT" \
             "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_VALIDATION_RESULT" \
