@@ -151,6 +151,7 @@ jobs:
           import json
           import os
           import re
+          import runpy
           import subprocess
           from pathlib import Path
 
@@ -179,13 +180,7 @@ jobs:
           if len(linters) != 1 or len(re.findall(r"^linter[ \t]*:", config_text, re.MULTILINE)) != 1:
               raise SystemExit("Expected one explicit versioned JVM Community linter in exact source config")
           qodana_image = linters[0]
-          profiles = re.findall(
-              r"^profile:[ \t]*\n  name:[ \t]*(qodana\.recommended)[ \t]*$",
-              config_text, re.MULTILINE,
-          )
-          if len(profiles) != 1 or len(re.findall(r"^profile[ \t]*:", config_text, re.MULTILINE)) != 1:
-              raise SystemExit("Expected one explicit recommended profile in exact source config")
-          qodana_profile = profiles[0]
+          qodana_profile = runpy.run_path("scripts/check-workflow-policy.py")["reviewed_qodana_profile"](config_text)
           workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
           workflow_source = subprocess.check_output(
               ["git", "show", f"{workflow_sha}:.github/workflows/qodana-scan.yml"],

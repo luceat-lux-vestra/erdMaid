@@ -142,6 +142,31 @@ def check_workflow_security(root):
         if os.path.basename(path) != "java-lts.yml" and not re.search(r"^concurrency:\s*$", text, re.MULTILINE):
             raise ValueError(f"{os.path.basename(path)} has no concurrency control")
 
+def reviewed_qodana_profile(config):
+    """Accept the reviewed canonical profile block, without inspection overrides.
+
+    This is a bounded check of our maintained plain-key config format, not a YAML parser.
+    """
+    sections = {}
+    current = None
+    for line in config.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)", line)
+            if not match or match[1] in sections:
+                raise ValueError("Qodana config requires unique plain top-level keys")
+            current = match[1]
+            sections[current] = [match[2]]
+        elif current is None:
+            raise ValueError("Qodana config has no parent key")
+        else:
+            sections[current].append(line)
+    if sections.get("profile") != ["", "  name: qodana.recommended"]:
+        raise ValueError("Qodana config must use the reviewed inspection profile without overrides")
+    return "qodana.recommended"
+
+
 def check_qodana_config_authority(root):
     config_path = os.path.join(root, "qodana.yml")
     with open(config_path, encoding="utf-8") as handle:
@@ -155,8 +180,7 @@ def check_qodana_config_authority(root):
     )
     if len(entries) != 1 or len(linters) != 1:
         raise ValueError("Qodana config must declare one explicit versioned JVM Community linter")
-    if not re.search(r"^profile:[ \t]*\n  name:[ \t]*qodana\.recommended[ \t]*$", config, re.MULTILINE):
-        raise ValueError("Qodana config must use the reviewed inspection profile")
+    reviewed_qodana_profile(config)
     for name in ("build.yml", "qodana-full.yml", "qodana-scan.yml"):
         with open(os.path.join(root, ".github", "workflows", name), encoding="utf-8") as handle:
             workflow = handle.read()

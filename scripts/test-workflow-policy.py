@@ -323,6 +323,24 @@ def main():
         "duplicates Qodana linter authority",
     )
     expect_failure(
+        "Qodana profile inspection override",
+        lambda root: replace(
+            os.path.join(root, "qodana.yml"),
+            "  name: qodana.recommended",
+            "  name: qodana.recommended\n  inspections:\n    - inspection: Example\n      enabled: false",
+        ),
+        "reviewed inspection profile without overrides",
+    )
+    expect_failure(
+        "Qodana duplicate profile",
+        lambda root: replace(
+            os.path.join(root, "qodana.yml"),
+            "profile:\n  name: qodana.recommended",
+            "profile:\n  name: qodana.recommended\nprofile:\n  name: other",
+        ),
+        "unique plain top-level keys",
+    )
+    expect_failure(
         "Qodana mutable config image",
         lambda root: replace_regex(
             os.path.join(root, "qodana.yml"),
