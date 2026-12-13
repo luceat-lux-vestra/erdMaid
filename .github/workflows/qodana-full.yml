@@ -72,31 +72,7 @@ jobs:
           )
 
           for candidate_run in "${candidate_runs[@]}"; do
-            IFS=            artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
-            if jq -e --arg sarif "$expected_sarif" --arg source "$expected_source" '
-              [.artifacts[] | select(.expired == false) | .name] as $names
-              | ($names | index($sarif)) != null
-                and ($names | index($source)) != null
-            ' <<<"$artifacts" >/dev/null; then
-              echo "should_scan=false" >> "$GITHUB_OUTPUT"
-              echo "Protected main SHA $GITHUB_SHA already has reusable full Qodana evidence in run $run_id."
-              exit 0
-            fi
-          done
-
-          echo "should_scan=true" >> "$GITHUB_OUTPUT"
-          echo "No reusable full Qodana evidence exists for protected main SHA $GITHUB_SHA; running full scan."
-
-  full-scan:
-    needs: [ scan-guard, java-lts ]
-    if: needs.scan-guard.outputs.should_scan == 'true'
-    uses: $/.github/workflows/qodana-scan.yml
-    permissions:
-      contents: read
-    with:
-      java_lts: ${{ needs.java-lts.outputs.major }}
-      candidate_sha: ${{ inputs.candidate_sha || github.sha }}
-\t' read -r run_id run_attempt <<<"$candidate_run"
+            IFS=$'\t' read -r run_id run_attempt <<<"$candidate_run"
             expected_sarif="qodana-$GITHUB_SHA-sarif-attempt-$run_attempt"
             expected_source="qodana-source-$GITHUB_SHA-attempt-$run_attempt"
             artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
