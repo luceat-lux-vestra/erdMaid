@@ -115,7 +115,7 @@ jobs:
           pr-mode: false
           use-caches: false
           upload-result: true
-          artifact-name: qodana-report
+          artifact-name: qodana-report-attempt-${{ github.run_attempt }}
           use-annotations: false
           post-pr-comment: false
 
@@ -134,7 +134,7 @@ jobs:
       - name: Retain verified original Qodana SARIF
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qodana-${{ env.EXPECTED_SHA }}-sarif
+          name: qodana-${{ env.EXPECTED_SHA }}-sarif-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qodana/results/qodana.sarif.json
           if-no-files-found: error
           retention-days: 90
@@ -227,7 +227,7 @@ jobs:
       - name: Upload exact-source Qodana provenance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qodana-source-${{ env.EXPECTED_SHA }}
+          name: qodana-source-${{ env.EXPECTED_SHA }}-attempt-${{ github.run_attempt }}
           path: qodana-source-manifest.json
           if-no-files-found: error
           retention-days: 90

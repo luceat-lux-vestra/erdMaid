@@ -180,8 +180,9 @@ new attempt. Never move/reuse the existing tag to different source.
 1. choose the next stable SemVer greater than the current Marketplace version;
 2. require the target commit to be reviewed and present on `main`;
 3. dispatch and verify nonpublishing CodeQL and Qodana scans of the exact protected-main source SHA where possible; mandatory automatic Qodana still runs before managed Marketplace publication;
-4. create protected tag `vMAJOR.MINOR.PATCH` on that exact commit and publish its GitHub Release only after checking the current release-workflow authority;
-5. the Marketplace Release workflow performs the exact-SHA CodeQL reuse-or-auto-scan preflight and required full Qodana preflight, then signed automated publication;
-6. verify the Marketplace update and the GitHub Release signed asset after the workflow completes.
+4. complete an authorized live readback of the applicable `main` and `publication tags` rulesets, confirming active enforcement and explicit empty `bypass_actors` lists; missing or redacted fields are unverified and block release preflight;
+5. create protected tag `vMAJOR.MINOR.PATCH` on that exact commit and publish its GitHub Release only after checking the current release-workflow authority;
+6. the Marketplace Release workflow performs the exact-SHA CodeQL reuse-or-auto-scan preflight and required full Qodana preflight, then signed automated publication;
+7. verify the Marketplace update and the GitHub Release signed asset after the workflow completes.
 
 Do not manufacture a production release solely as CI evidence.
