@@ -52,7 +52,7 @@ class MarketplaceReleaseTest(unittest.TestCase):
         self.assertIn("  qodana_preflight:", prerequisite)
         self.assertIn("uses: $/.github/workflows/qodana-scan.yml", prerequisite)
         self.assertIn("candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}", prerequisite)
-        self.assertIn('"$tag_sha" != "$QODANA_SOURCE_SHA"', publisher)
+        self.assertIn('test "$tag_sha" = "$QODANA_SOURCE_SHA"', publisher)
         self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", publisher),
                          ["[ codeql_preflight, qodana_preflight, java-lts ]"])
         self.assertEqual(prerequisite.count("    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n"), 1)

@@ -197,7 +197,7 @@ def check_qodana_release_boundary(root):
                 or direct_needs(downstream) != required_needs
                 or re.search(r"(?m)^    (?:if|continue-on-error):", downstream)
                 or "QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}" not in downstream
-                or ('"$tag_sha" != "$QODANA_SOURCE_SHA"' if name == "release.yml"
+                or ('test "$tag_sha" = "$QODANA_SOURCE_SHA"' if name == "release.yml"
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")

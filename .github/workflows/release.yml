@@ -142,10 +142,14 @@ jobs:
 
           tag_sha="$(git rev-parse HEAD)"
           [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$tag_sha" != "$CODEQL_SOURCE_SHA" || "$tag_sha" != "$QODANA_SOURCE_SHA" ]]; then
-            echo "::error::Release source differs from required scan source."
+          test "$tag_sha" = "$CODEQL_SOURCE_SHA" || {
+            echo "::error::Release source differs from required CodeQL source."
             exit 1
-          fi
+          }
+          test "$tag_sha" = "$QODANA_SOURCE_SHA" || {
+            echo "::error::Release source differs from required Qodana source."
+            exit 1
+          }
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$tag_sha" origin/main || {
             echo "::error::Release tag is not reachable from reviewed main."

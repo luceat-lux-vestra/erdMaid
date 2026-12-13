@@ -52,7 +52,7 @@ def check(path: Path) -> dict[str, Any]:
         require(isinstance(run, dict), f"Qodana SARIF run {index} must be an object")
         tool = run.get("tool")
         driver = tool.get("driver") if isinstance(tool, dict) else None
-        require(isinstance(driver, dict) and driver.get("name") in {"QDJVM", "QDJVMC"},
+        require(isinstance(driver, dict) and driver.get("name") == "QDJVMC",
                 "Qodana JVM driver identity is missing or invalid")
         invocations = run.get("invocations")
         require(isinstance(invocations, list) and len(invocations) == 1,
@@ -141,6 +141,7 @@ def self_test() -> None:
         ("bad-properties", report([{"properties": []}]), False),
         ("non-array-results", report({}), False),
         ("wrong-driver", report([], tool={"driver": {"name": "Other"}}), False),
+        ("ultimate-driver", report([], tool={"driver": {"name": "QDJVM"}}), False),
         ("missing-tool", report([], tool={}), False),
         ("failed-invocation", report([], invocations=[{"executionSuccessful": False, "exitCode": 1}]), False),
         ("missing-invocation", report([], invocations=[]), False),

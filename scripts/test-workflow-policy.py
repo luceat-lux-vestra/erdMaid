@@ -263,8 +263,8 @@ def main():
         "release accepts mismatched Qodana source",
         lambda root: replace(
             os.path.join(root, ".github/workflows/release.yml"),
-            ' || "$tag_sha" != "$QODANA_SOURCE_SHA"',
-            "",
+            'test "$tag_sha" = "$QODANA_SOURCE_SHA"',
+            "true",
         ),
         "required Qodana release preflight",
     )
