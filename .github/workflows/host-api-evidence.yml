@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: host-api-evidence-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: host-api-evidence-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   idea-host-api-evidence:
@@ -46,7 +46,7 @@ jobs:
         run: python3 scripts/test_database_host_api_inventory.py
 
       - name: Resolve exact IDEA DatabaseTools runtime
-        run: ./gradlew --no-daemon check
+        run: ./gradlew --no-daemon test --tests com.algorist.erdmaid.host.DatabaseHostApiPathTest
 
       - name: Collect exact IDEA host API evidence
         run: |

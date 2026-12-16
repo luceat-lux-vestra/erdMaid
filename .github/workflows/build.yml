@@ -11,17 +11,19 @@
 name: Build
 
 on:
-  # Pull-request validation only; ordinary main pushes do not rerun product CI.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 # Least privilege by default. Jobs that need more must opt in explicitly.
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && github.run_id || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   java-lts:
@@ -30,6 +32,7 @@ jobs:
 
 
   scope:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e'
     name: Validation scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -37,12 +40,14 @@ jobs:
       contents: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      full_qualification: ${{ steps.scope.outputs.full_qualification }}
       extended_required: ${{ steps.scope.outputs.extended_required }}
       host_api_evidence: ${{ steps.scope.outputs.host_api_evidence }}
       starter_e2e: ${{ steps.scope.outputs.starter_e2e }}
     steps:
       - name: Fetch PR change range
         id: scope-checkout
+        if: ${{ github.event_name == 'pull_request' }}
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,65 +58,65 @@ jobs:
       - name: Select validation scope
         id: scope
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
           CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          REQUEST_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-e2e') }}
         shell: bash
         run: |
           set -euo pipefail
           docs_only=false
+          full_qualification=true
           extended_required=true
           host_api_evidence=true
           starter_e2e=true
 
-          if [ "$CHECKOUT_OUTCOME" = success ] &&
+          if [ "${EVENT_NAME:-pull_request}" != "pull_request" ]; then
+            echo "Non-PR event (${EVENT_NAME:-unknown}) runs full qualification."
+          elif [ "${REQUEST_FULL:-false}" = "true" ]; then
+            echo "run-full-e2e label requested full qualification (Plugin Verifier, Host API Evidence, and Starter E2E)."
+          elif [ "$CHECKOUT_OUTCOME" = success ] &&
              [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
              [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ]; then
             changed="$RUNNER_TEMP/pr-changed-files"
             if git diff --name-only -z --no-renames "$BASE_SHA" "$MERGE_SHA" > "$changed" &&
                [ -s "$changed" ]; then
               docs_only=true
+              full_qualification=false
               extended_required=false
               host_api_evidence=false
               starter_e2e=false
               while IFS= read -r -d '' file; do
                 case "$file" in
                   CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                  # README supplies the plugin description to buildPlugin.
-                  README.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*|.github/issue-metadata-policy.json|.github/workflows/issue-metadata.yml|.github/workflows/pr-metadata.yml|.github/workflows/repository-maintenance.yml)
-                    docs_only=false ;;
-                  *) docs_only=false; extended_required=true ;;
-                esac
-                case "$file" in
-                  .github/workflows/build.yml|.github/workflows/java-lts.yml|.github/workflows/host-api-evidence.yml|build.gradle.kts|settings.gradle.kts|gradle.properties|gradle/*|gradlew|gradlew.bat|scripts/database_host_api_inventory.py|scripts/test_database_host_api_inventory.py|scripts/datagrip_host_api_evidence.py|scripts/datagrip_verifier.py|src/main/kotlin/com/algorist/erdmaid/actions/*|src/main/kotlin/com/algorist/erdmaid/host/*|src/test/kotlin/com/algorist/erdmaid/actions/*|src/test/kotlin/com/algorist/erdmaid/host/*|src/main/resources/META-INF/*)
-                    host_api_evidence=true ;;
-                esac
-                case "$file" in
-                  .github/workflows/build.yml|.github/workflows/java-lts.yml|.github/workflows/starter-e2e.yml|.github/workflows/starter-e2e-dispatch.yml|build.gradle.kts|settings.gradle.kts|gradle.properties|gradle/*|gradlew|gradlew.bat|src/integrationTest/*|src/main/kotlin/com/algorist/erdmaid/actions/*|src/main/kotlin/com/algorist/erdmaid/host/*|src/main/resources/META-INF/*)
-                    starter_e2e=true ;;
+                  *) docs_only=false ;;
                 esac
               done < "$changed"
             fi
           fi
 
-          if [ "$IS_DRAFT" = true ]; then
+          if [ "${EVENT_NAME:-pull_request}" = "pull_request" ] && [ "${IS_DRAFT:-false}" = true ]; then
+            extended_required=false
             host_api_evidence=false
             starter_e2e=false
           fi
           {
             echo "docs_only=$docs_only"
+            echo "full_qualification=$full_qualification"
             echo "extended_required=$extended_required"
             echo "host_api_evidence=$host_api_evidence"
             echo "starter_e2e=$starter_e2e"
           } >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only extended=$extended_required host=$host_api_evidence starter=$starter_e2e"
+          echo "docs-only=$docs_only full=$full_qualification extended=$extended_required host=$host_api_evidence starter=$starter_e2e"
 
   # Compile the plugin and publish the packaged distribution as an artifact.
   build:
     name: Build
     needs: [ scope, java-lts ]
+    if: ${{ github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -140,6 +145,9 @@ jobs:
       - name: Setup Gradle
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+          cache-disabled: ${{ startsWith(github.head_ref, 'dependabot/') }}
 
       - name: Build plugin
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -169,6 +177,7 @@ jobs:
   test:
     name: Test
     needs: [ scope, java-lts ]
+    if: ${{ github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -253,12 +262,13 @@ jobs:
             "$GITHUB_WORKSPACE/src/test/resources/mermaid"
 
       - name: Collect Tests Result
-        if: ${{ needs.scope.outputs.docs_only != 'true' && failure() }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && (failure() || cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-result
           path: build/reports/tests
           if-no-files-found: warn
+          retention-days: 1
 
   # Authoritative plugin structure + IntelliJ Plugin Verifier gate.
   #
@@ -276,6 +286,7 @@ jobs:
   verify:
     name: Verify plugin
     needs: [ scope, java-lts ]
+    if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -411,10 +422,11 @@ jobs:
           echo "VERIFICATION_GATE_WALL_SECONDS=$(($(date +%s)-gate_start))"
 
       - name: Collect Plugin Verifier Result
-        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && always() }}
+        if: ${{ needs.scope.outputs.extended_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (failure() || cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pluginVerifier-result
+          retention-days: 1
           path: |
             build/reports/pluginVerifier
             build/reports/pluginVerifierDataGrip
@@ -422,6 +434,7 @@ jobs:
 
   staticAnalysis:
     name: Workflow Static Analysis
+    if: ${{ github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -518,6 +531,7 @@ jobs:
 
       - name: Classify CodeQL workflow changes against exact PR sources
         id: codeql-fixture-scope
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -609,6 +623,7 @@ jobs:
 
   dependencySubmissionValidation:
     needs: java-lts
+    if: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
@@ -684,6 +699,7 @@ jobs:
 
   dependencyReview:
     name: Dependency Review
+    if: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -697,7 +713,7 @@ jobs:
   hostApiEvidence:
     name: Host API Evidence
     needs: [ scope, java-lts ]
-    if: ${{ needs.scope.outputs.host_api_evidence == 'true' }}
+    if: ${{ needs.scope.outputs.host_api_evidence == 'true' && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     uses: $/.github/workflows/host-api-evidence.yml
     with:
       java_lts: ${{ needs.java-lts.outputs.major }}
@@ -705,23 +721,25 @@ jobs:
   starterE2E:
     name: Starter E2E
     needs: [ scope, java-lts ]
-    if: ${{ needs.scope.outputs.starter_e2e == 'true' }}
+    if: ${{ needs.scope.outputs.starter_e2e == 'true' && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     uses: $/.github/workflows/starter-e2e.yml
     with:
       java_lts: ${{ needs.java-lts.outputs.major }}
 
 
   mergeGate:
-    name: Merge Gate
+    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}
     needs: [ scope, build, test, verify, staticAnalysis, dependencySubmissionValidation, dependencyReview, hostApiEvidence, starterE2E ]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every merge-gate component to succeed
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          FULL_QUALIFICATION: ${{ needs.scope.outputs.full_qualification }}
           EXTENDED_REQUIRED: ${{ needs.scope.outputs.extended_required }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -742,10 +760,7 @@ jobs:
             "Validation scope=$SCOPE_RESULT" \
             "Build=$BUILD_RESULT" \
             "Test=$TEST_RESULT" \
-            "Verify plugin=$VERIFY_RESULT" \
-            "Workflow Static Analysis=$WORKFLOW_STATIC_ANALYSIS_RESULT" \
-            "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_VALIDATION_RESULT" \
-            "Dependency Review=$DEPENDENCY_REVIEW_RESULT"
+            "Workflow Static Analysis=$WORKFLOW_STATIC_ANALYSIS_RESULT"
           do
             name="${entry%%=*}"
             result="${entry#*=}"
@@ -779,13 +794,21 @@ jobs:
             esac
           }
 
-          for flag in "$DOCS_ONLY" "$EXTENDED_REQUIRED"; do
+          pr_only_required=false
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            pr_only_required=true
+          fi
+          require_conditional "Dependency submission PR validation" "$pr_only_required" "$DEPENDENCY_SUBMISSION_VALIDATION_RESULT"
+          require_conditional "Dependency Review" "$pr_only_required" "$DEPENDENCY_REVIEW_RESULT"
+
+          for flag in "$DOCS_ONLY" "$FULL_QUALIFICATION" "$EXTENDED_REQUIRED"; do
             case "$flag" in
               true|false) ;;
               *) echo "::error::Validation scope output is invalid"; failed=1 ;;
             esac
           done
 
+          require_conditional "Verify plugin" "$EXTENDED_REQUIRED" "$VERIFY_RESULT"
           require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"
           require_conditional "Starter E2E" "$STARTER_E2E_REQUIRED" "$STARTER_E2E_RESULT"
 

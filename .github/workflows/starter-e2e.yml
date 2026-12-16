@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: starter-e2e-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: starter-e2e-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   starter-e2e:
@@ -132,10 +132,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Starter E2E failure diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: starter-e2e-failure-diagnostics
+          retention-days: 1
           path: |
             starter-e2e-build.log
             starter-e2e.log
