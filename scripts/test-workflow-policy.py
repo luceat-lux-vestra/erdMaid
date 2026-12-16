@@ -138,7 +138,21 @@ def check_gradle_seed_input_paths(root):
 
 
 
+def check_readme_packaging_scope():
+    workflow = Path(ROOT, ".github/workflows/build.yml").read_text(encoding="utf-8")
+    loop = workflow.split("while IFS=", 1)[1].split('done < "$changed"', 1)[0]
+    cases = loop[loop.index('case "$file" in'):]
+    for path, docs_only in (("README.md", "false"), ("docs/README.md", "true"),
+                            ("CONTRIBUTING.md", "true"), ("src/Example.kt", "false")):
+        result = subprocess.check_output(
+            ["bash", "-eu", "-c", 'file=$1; docs_only=true\n' + cases +
+             '\nprintf "%s" "$docs_only"', "scope", path], text=True)
+        if result != docs_only:
+            raise AssertionError(f"unexpected docs-only route for {path}")
+
+
 def main():
+    check_readme_packaging_scope()
     check_gradle_seed_input_paths(ROOT)
     check_qodana_full_provenance_binding(ROOT)
     baseline = run(ROOT)

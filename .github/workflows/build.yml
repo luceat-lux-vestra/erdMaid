@@ -80,8 +80,9 @@ jobs:
               starter_e2e=false
               while IFS= read -r -d '' file; do
                 case "$file" in
-                  README.md|CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
-                  .github/pull_request_template.md|.github/ISSUE_TEMPLATE/*|.github/issue-metadata-policy.json|.github/workflows/issue-metadata.yml|.github/workflows/pr-metadata.yml|.github/workflows/repository-maintenance.yml)
+                  CONTRIBUTING.md|AGENTS.md|docs/*.md) ;;
+                  # README supplies the plugin description to buildPlugin.
+                  README.md|.github/pull_request_template.md|.github/ISSUE_TEMPLATE/*|.github/issue-metadata-policy.json|.github/workflows/issue-metadata.yml|.github/workflows/pr-metadata.yml|.github/workflows/repository-maintenance.yml)
                     docs_only=false ;;
                   *) docs_only=false; extended_required=true ;;
                 esac

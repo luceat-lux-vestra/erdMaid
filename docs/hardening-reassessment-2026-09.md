@@ -61,7 +61,7 @@ The reassessment does not treat prose or a green repository-owned workflow as pr
 - secret scanning push protection: enabled;
 - private vulnerability reporting: enabled.
 
-The historical schema tests and scheduled drift audit are retired. The checked-in expectations are inputs to direct administrator-authorized readback of the actual repository settings and rulesets; missing or unavailable evidence remains UNVERIFIED.
+The historical schema tests and scheduled drift audit are retired. Follow the [engineering contract](engineering/engineering-contract.md#10-ci-and-repository-policy) for scoped live verification. Privileged acceptance remains open under #262.
 
 ## Distribution provenance
 

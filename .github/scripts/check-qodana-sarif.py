@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,8 @@ def valid_notification(item: Any, invocation: dict[str, Any]) -> bool:
     return isinstance(level, str) and level in {"note", "warning", "none"}
 
 
-def check(path: Path) -> dict[str, Any]:
+def check(path: Path, expected_sha: str) -> dict[str, Any]:
+    require(re.fullmatch(r"[0-9a-f]{40}", expected_sha), "Invalid expected Qodana source SHA")
     require(path.is_file(), "Qodana SARIF is missing")
     require(path.stat().st_size > 0, "Qodana SARIF is empty")
     try:
@@ -82,6 +84,14 @@ def check(path: Path) -> dict[str, Any]:
     severity_counts: dict[str, int] = {}
     for index, run in enumerate(runs):
         require(isinstance(run, dict), f"Qodana SARIF run {index} must be an object")
+        # SARIF permits a scanner to omit VCS metadata. The workflow also
+        # checks the actual checkout. Never accept contradictory revisions.
+        provenance = run.get("versionControlProvenance", [])
+        require(isinstance(provenance, list), "Invalid Qodana versionControlProvenance")
+        for entry in provenance:
+            require(isinstance(entry, dict), "Invalid Qodana VCS entry")
+            if "revisionId" in entry:
+                require(entry["revisionId"] == expected_sha, "Qodana source revision mismatch")
         tool = run.get("tool")
         driver = tool.get("driver") if isinstance(tool, dict) else None
         require(isinstance(driver, dict) and driver.get("name") == "QDJVMC",
@@ -168,7 +178,16 @@ def self_test() -> None:
     def finding(**properties):
         return {"ruleId": "Example", "message": {"text": "Example finding"}, "properties": properties}
 
+    sha = "a" * 40
     cases = [
+        ("matching-revision", report([], versionControlProvenance=[{"revisionId": sha}]), True),
+        ("bad-vcs-list", report([], versionControlProvenance={}), False),
+        ("bad-vcs-record", report([], versionControlProvenance=[None]), False),
+        ("null-revision", report([], versionControlProvenance=[{"revisionId": None}]), False),
+        ("conflicting-revision", report([], versionControlProvenance=[
+            {"revisionId": sha}, {"revisionId": "b" * 40}]), False),
+        ("later-run-mismatch", {"version": "2.1.0", "runs": report([])["runs"] +
+            report([], versionControlProvenance=[{"revisionId": "b" * 40}])["runs"]}, False),
         ("empty-valid", report([]), True),
         ("lower-severity", report([finding(qodanaSeverity="Low"),
                                    finding(ideaSeverity="WEAK WARNING")]), True),
@@ -269,7 +288,7 @@ def self_test() -> None:
             path.write_text(json.dumps(payload), encoding="utf-8")
             passed = True
             try:
-                check(path)
+                check(path, sha)
             except ValueError:
                 passed = False
             if passed != should_pass:
@@ -278,14 +297,14 @@ def self_test() -> None:
         malformed = root / "malformed.sarif.json"
         malformed.write_text("{", encoding="utf-8")
         try:
-            check(malformed)
+            check(malformed, sha)
         except ValueError:
             pass
         else:
             raise AssertionError("malformed SARIF must fail")
 
         try:
-            check(root / "missing.sarif.json")
+            check(root / "missing.sarif.json", sha)
         except ValueError:
             pass
         else:
@@ -297,6 +316,7 @@ def self_test() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sarif-file", type=Path)
+    parser.add_argument("--expected-sha")
     parser.add_argument("--verdict-file", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -307,7 +327,9 @@ def main() -> int:
     if args.sarif_file is None:
         parser.error("--sarif-file is required unless --self-test is used")
 
-    verdict = check(args.sarif_file)
+    if args.expected_sha is None:
+        parser.error("--expected-sha is required unless --self-test is used")
+    verdict = check(args.sarif_file, args.expected_sha)
     encoded = json.dumps(verdict, sort_keys=True)
     print(encoded)
     if args.verdict_file is not None:

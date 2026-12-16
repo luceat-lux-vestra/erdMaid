@@ -131,6 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/check-qodana-sarif.py \
+            --expected-sha "$EXPECTED_SHA" \
             --sarif-file "$QODANA_RESULTS_DIR/qodana.sarif.json" \
             --verdict-file "$QODANA_VERDICT_FILE"
 
