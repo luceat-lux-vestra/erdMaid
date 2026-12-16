@@ -95,7 +95,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
     testImplementation(platform("tools.jackson:jackson-bom:3.3.0"))
-    testImplementation(platform("io.opentelemetry:opentelemetry-bom:1.68.0"))
+    testImplementation(platform("io.opentelemetry:opentelemetry-bom:1.69.0"))
 
     add("integrationTestImplementation", "org.junit.jupiter:junit-jupiter:6.1.3")
     // The custom integrationTest source set needs Kotlin stdlib explicitly; do not rely on
@@ -110,15 +110,15 @@ dependencies {
     add("integrationTestImplementation", "com.h2database:h2:2.5.252")
     // SQLite reproduces #238 against the actual JetBrains SQLite metadata adapter.
     // The default Xerial JAR includes desktop native libraries and is copied only to Starter config.
-    add("integrationTestImplementation", "org.xerial:sqlite-jdbc:3.54.1.0")
+    add("integrationTestImplementation", "org.xerial:sqlite-jdbc:3.55.0.0")
 
     // Security-align only the process-level Starter/E2E tooling graph. These are not plugin
     // runtime dependencies; remove the constraints when JetBrains' Starter graph carries
     // equivalent-or-newer fixed versions natively.
-    add("integrationTestImplementation", platform("io.netty:netty-bom:4.2.21.Final"))
+    add("integrationTestImplementation", platform("io.netty:netty-bom:4.2.22.Final"))
     add("integrationTestImplementation", platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
     add("integrationTestImplementation", platform("tools.jackson:jackson-bom:3.3.0"))
-    add("integrationTestImplementation", platform("io.opentelemetry:opentelemetry-bom:1.68.0"))
+    add("integrationTestImplementation", platform("io.opentelemetry:opentelemetry-bom:1.69.0"))
     constraints {
         add("integrationTestImplementation", "org.bouncycastle:bcprov-jdk18on:1.87") {
             because("Starter tooling currently resolves a security-affected 1.84")
@@ -129,7 +129,7 @@ dependencies {
         add("integrationTestImplementation", "org.bouncycastle:bcutil-jdk18on:1.87") {
             because("keep Bouncy Castle Starter tooling modules version-aligned")
         }
-        add("integrationTestImplementation", "at.yawk.lz4:lz4-java:1.15.0") {
+        add("integrationTestImplementation", "at.yawk.lz4:lz4-java:1.16.0") {
             because("1.11.3 includes the security fixes released in 1.11.2")
         }
         add("integrationTestImplementation", "org.jsoup:jsoup:1.24.1") {
