@@ -25,6 +25,9 @@ class MarketplaceCandidateTest(unittest.TestCase):
             "26.09.10.0742",
             "01.0.0",
             "1.00.0",
+            "1\u0662.0.0",
+            "1.2\u0662.0",
+            "1.2.3\u0662",
             "1.0.00",
             "1.0",
             "1.0.0-beta.1",
@@ -64,6 +67,11 @@ class MarketplaceCandidateTest(unittest.TestCase):
         self.assertNotIn("verifyPluginSignature", text)
         self.assertIn('if [ "$GITHUB_REF" != "refs/heads/main" ]; then', text)
         self.assertIn("persist-credentials: false", text)
+        self.assertIn("needs: [ java-lts, qodana_preflight ]", text)
+        self.assertIn("uses: $/.github/workflows/qodana-scan.yml", text)
+        self.assertIn("validate_candidate_version: true", text)
+        self.assertIn("candidate_version: ${{ inputs.version }}", text)
+        self.assertIn('"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"', text)
 
     def test_repository_source_url_matches_marketplace_contract(self):
         properties: dict[str, str] = {}

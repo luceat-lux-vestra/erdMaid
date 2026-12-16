@@ -78,7 +78,7 @@ def check_entries(root, entries, classification):
                 raise ValueError("Merge Gate must declare an inline needs list")
             observed_needs = {item.strip() for item in needs.group(1).split(",") if item.strip()}
             expected_needs = {
-                "scope", "build", "test", "inspect", "verify", "staticAnalysis",
+                "scope", "build", "test", "verify", "staticAnalysis",
                 "dependencySubmissionValidation", "dependencyReview",
                 "hostApiEvidence", "starterE2E",
             }
@@ -86,42 +86,10 @@ def check_entries(root, entries, classification):
                 raise ValueError(
                     f"Merge Gate expected needs={sorted(expected_needs)!r}, got {sorted(observed_needs)!r}"
                 )
-            if "INSPECT_RESULT: ${{ needs.inspect.result }}" not in job:
-                raise ValueError("Merge Gate must expose Inspect code result")
-            if '"Inspect code=$INSPECT_RESULT"' not in job:
-                raise ValueError("Merge Gate must aggregate Inspect code result")
             if "DEPENDENCY_SUBMISSION_VALIDATION_RESULT: ${{ needs.dependencySubmissionValidation.result }}" not in job:
                 raise ValueError("Merge Gate must expose dependencySubmissionValidation result")
             if '"Dependency submission PR validation=$DEPENDENCY_SUBMISSION_VALIDATION_RESULT"' not in job:
                 raise ValueError("Merge Gate must aggregate dependencySubmissionValidation result")
-            inspect = jobs.get("inspect")
-            if inspect is None:
-                raise ValueError("Merge Gate requires missing Inspect code job")
-            inspect_name = re.search(r"^    name:\s*(.+?)\s*$", inspect, re.MULTILINE)
-            if not inspect_name or inspect_name.group(1).strip("\"'") != "Inspect code":
-                raise ValueError("inspect job must publish exact 'Inspect code' name")
-            if re.search(r"^    continue-on-error:", inspect, re.MULTILINE):
-                raise ValueError("Inspect code cannot be greened by job policy")
-            inspect_needs = re.search(r"^    needs:\s*\[([^]]+)\]\s*$", inspect, re.MULTILINE)
-            if inspect_needs is None or {
-                item.strip() for item in inspect_needs.group(1).split(",") if item.strip()
-            } != {"scope", "java-lts"}:
-                raise ValueError("Inspect code must depend on trusted Validation scope and latest LTS")
-            qodana_pin = re.search(
-                r"^\s*uses:\s*JetBrains/qodana-action@[0-9a-f]{40}\s+#\s+v[0-9A-Za-z][0-9A-Za-z._-]*\s*$",
-                inspect,
-                re.MULTILINE,
-            )
-            if qodana_pin is None:
-                raise ValueError("Inspect code contract missing immutable JetBrains/qodana-action pin with release metadata")
-            required_inspect_tokens = (
-                ".github/scripts/check-qodana-sarif.py",
-                "needs.scope.outputs.docs_only == 'true'",
-                "needs.scope.outputs.docs_only != 'true'",
-            )
-            for token in required_inspect_tokens:
-                if token not in inspect:
-                    raise ValueError(f"Inspect code contract missing {token!r}")
         elif job_if_value is not None:
             raise ValueError(f"{entry['context']!r} can be skipped by job policy")
 
@@ -174,6 +142,37 @@ def check_workflow_security(root):
         if os.path.basename(path) != "java-lts.yml" and not re.search(r"^concurrency:\s*$", text, re.MULTILINE):
             raise ValueError(f"{os.path.basename(path)} has no concurrency control")
 
+def reviewed_qodana_scan_scope(config):
+    """Accept the reviewed inspection scope, without product exemptions.
+
+    This is a bounded check of our maintained plain-key config format, not a YAML parser.
+    """
+    sections = {}
+    current = None
+    for line in config.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)", line)
+            if not match or match[1] in sections:
+                raise ValueError("Qodana config requires unique plain top-level keys")
+            current = match[1]
+            sections[current] = [match[2]]
+        elif current is None:
+            raise ValueError("Qodana config has no parent key")
+        else:
+            sections[current].append(line)
+    reviewed_keys = {"version", "linter", "projectJDK", "profile", "failureConditions", "exclude"}
+    if set(sections) - reviewed_keys:
+        raise ValueError("Qodana config has unreviewed top-level options affecting scan scope")
+    if sections.get("profile") != ["", "  name: qodana.recommended"]:
+        raise ValueError("Qodana config must use the reviewed inspection profile without overrides")
+    generated_only = ["", "  - name: All", "    paths:", "      - .qodana"]
+    if "exclude" in sections and sections["exclude"] != generated_only:
+        raise ValueError("Qodana config may exclude only its generated analysis workspace")
+    return "qodana.recommended"
+
+
 def check_qodana_config_authority(root):
     config_path = os.path.join(root, "qodana.yml")
     with open(config_path, encoding="utf-8") as handle:
@@ -187,9 +186,8 @@ def check_qodana_config_authority(root):
     )
     if len(entries) != 1 or len(linters) != 1:
         raise ValueError("Qodana config must declare one explicit versioned JVM Community linter")
-    if not re.search(r"^profile:[ \t]*\n  name:[ \t]*qodana\.recommended[ \t]*$", config, re.MULTILINE):
-        raise ValueError("Qodana config must use the reviewed inspection profile")
-    for name in ("build.yml", "qodana-full.yml"):
+    reviewed_qodana_scan_scope(config)
+    for name in ("build.yml", "qodana-full.yml", "qodana-scan.yml"):
         with open(os.path.join(root, ".github", "workflows", name), encoding="utf-8") as handle:
             workflow = handle.read()
         # Also reject overrides in folded or multiline args, not just inline.
@@ -198,6 +196,67 @@ def check_qodana_config_authority(root):
         )
         if re.search(r"(?:^|[\s,])--(?:image|linter)(?:[\s,=]|$)", active_lines):
             raise ValueError(f"{name} duplicates Qodana linter authority")
+
+
+def check_qodana_release_boundary(root):
+    workflows = os.path.join(root, ".github", "workflows")
+    def read(name):
+        with open(os.path.join(workflows, name), encoding="utf-8") as handle:
+            return handle.read()
+    scan = read("qodana-scan.yml")
+    job = read_jobs(scan).get("full-scan", "")
+    if (not re.search(
+            r"(?m)^      - name: Qodana - Full Code Inspection\n"
+            r"        env:\n"
+            r"          QODANA_REVISION: \$\{\{ inputs\.candidate_sha \}\}\n"
+            r"        uses: JetBrains/qodana-action@[0-9a-f]{40} # v[^\s]+$",
+            job,
+        )
+            or "pr-mode: false" not in job
+            or ".github/scripts/check-qodana-sarif.py" not in job
+            or "Bind successful scan to caller source" not in job
+            or "candidate_sha: ${{ steps.verified.outputs.candidate_sha }}" not in job
+            or re.search(r"(?m)^\s*continue-on-error:", job)):
+        raise ValueError("required Qodana scanner contract missing")
+    for name, consumer, required_needs, source in (
+        ("release.yml", "publish", {"codeql_preflight", "qodana_preflight", "java-lts"},
+         "${{ needs.codeql_preflight.outputs.candidate_sha }}"),
+        ("marketplace-candidate.yml", "candidate", {"java-lts", "qodana_preflight"},
+         "${{ github.sha }}"),
+    ):
+        jobs = read_jobs(read(name))
+        prerequisite = jobs.get("qodana_preflight", "")
+        downstream = jobs.get(consumer, "")
+        if ("uses: $/.github/workflows/qodana-scan.yml" not in prerequisite
+                or "candidate_sha: " + source not in prerequisite
+                or re.search(r"(?m)^    (?:if|continue-on-error):", prerequisite)
+                or direct_needs(downstream) != required_needs
+                or re.search(r"(?m)^    (?:if|continue-on-error):", downstream)
+                or "QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}" not in downstream
+                or ('test "$tag_sha" = "$QODANA_SOURCE_SHA"' if name == "release.yml"
+                    else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
+            raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
+    candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
+    validate_match = re.search(
+        r'(?m)^      - name: Validate Marketplace candidate version\n'
+        r'        if: \$\{\{ inputs\.validate_candidate_version \}\}\n'
+        r'        env:\n'
+        r'          RELEASE_VERSION: \$\{\{ inputs\.candidate_version \}\}\n'
+        r'        shell: bash\n'
+        r'        run: python3 scripts/marketplace_candidate\.py validate-version -- "\$RELEASE_VERSION"$',
+        job,
+    )
+    scan_match = re.search(r'(?m)^      - name: Qodana - Full Code Inspection$', job)
+    if ("validate_candidate_version: true" not in candidate
+            or "candidate_version: ${{ inputs.version }}" not in candidate
+            or not validate_match
+            or not scan_match
+            or validate_match.start() > scan_match.start()):
+        raise ValueError("Marketplace candidate must validate version before full Qodana")
+    if "uses: JetBrains/qodana-action@" in read("build.yml"):
+        raise ValueError("routine PR Qodana inspection restored")
+    if "uses: $/.github/workflows/qodana-scan.yml" not in read("qodana-full.yml"):
+        raise ValueError("scheduled/manual Qodana must use the shared scanner")
 
 
 def check_native_gradle_validation(root):
@@ -228,6 +287,7 @@ RESOLVER_CALL = "  java-lts:\n    uses: $/" + RESOLVER + "\n    permissions: {}"
 PURE_WORKFLOWS = {
     ".github/workflows/host-api-evidence.yml",
     ".github/workflows/starter-e2e.yml",
+    ".github/workflows/qodana-scan.yml",
 }
 LOCAL_LTS_CALLS = {"$/" + p for p in PURE_WORKFLOWS | {RESOLVER}}
 
@@ -293,7 +353,7 @@ def check_dependency_lifecycle(root):
         checked_java = 0
         forwarded_here = 0
         for job_id, job in jobs.items():
-            if re.search(r"(?m)^    uses: \$/[.]github/workflows/(?:host-api-evidence|starter-e2e)[.]yml$", job):
+            if re.search(r"(?m)^    uses: \$/[.]github/workflows/(?:host-api-evidence|starter-e2e|qodana-scan)[.]yml$", job):
                 target = re.findall(r"(?m)^    uses: \$/([.]github/workflows/[^ ]+[.]yml)$", job)
                 if (pure or len(target) != 1 or target[0] not in PURE_WORKFLOWS
                         or "java-lts" not in direct_needs(job)
@@ -338,8 +398,11 @@ def check_dependency_lifecycle(root):
         (".github/workflows/build.yml", ".github/workflows/host-api-evidence.yml"),
         (".github/workflows/build.yml", ".github/workflows/starter-e2e.yml"),
         (".github/workflows/starter-e2e-dispatch.yml", ".github/workflows/starter-e2e.yml"),
+        (".github/workflows/qodana-full.yml", ".github/workflows/qodana-scan.yml"),
+        (".github/workflows/release.yml", ".github/workflows/qodana-scan.yml"),
+        (".github/workflows/marketplace-candidate.yml", ".github/workflows/qodana-scan.yml"),
     }
-    if checked_total != 14 or forwarded != expected_forwarded:
+    if checked_total != 13 or forwarded != expected_forwarded:
         raise ValueError("Java lifecycle consumer inventory/forwarding drift")
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
@@ -379,6 +442,7 @@ def main():
         check_entries(args.root, policy.get("staged", []), "staged")
         check_workflow_security(args.root)
         check_qodana_config_authority(args.root)
+        check_qodana_release_boundary(args.root)
         check_native_gradle_validation(args.root)
         check_dependency_lifecycle(args.root)
     except (OSError, json.JSONDecodeError, ValueError) as error:

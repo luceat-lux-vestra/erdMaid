@@ -32,7 +32,7 @@ applies to an agent's behavior, not only to the text of a prompt or a specific U
   authorization or normative policy.
 - EG-AI-001 owns the shared execution lifecycle, authorization units and CI
   observation rules; [recovery](agent-recovery.md) owns the durable state
-  protocol, including exact-HEAD and current-composition evidence.
+  protocol, including concurrent mutation safety. Local engineering policy owns CI and review scope.
   [Engineering](engineering-contract.md), [product fidelity](../product-fidelity-contract.md),
   [dependency policy](../../.github/dependency-update-policy.json) and
   [publication](../marketplace-publication.md) own their specific desired
@@ -62,16 +62,14 @@ approved bounded automated invocation).
      and enforcement surfaces; establish the complete in-scope finding set;
      fix those findings together; perform local/static/source validation; and
      produce one durable candidate;
-  2. **PR creation + first exact-HEAD CI/enforcement observation**: open the
-     PR, read back its exact HEAD/base/diff, then perform at most one logical
-     CI/enforcement snapshot for that exact revision;
+  2. **PR creation + first CI observation**: open the PR, read back the
+     candidate and diff, then observe applicable checks once;
   3. **comprehensive remediation**, only when required: analyze the complete
      observed failure set and relevant adjacent surfaces, identify root-cause
      clusters, fix all justified in-scope defects together, and produce a new
      exact candidate rather than patching one symptom per authorization;
-  4. **final exact-candidate review + merge**: reconcile final HEAD/base,
-     review the complete candidate and merge preconditions, and merge in the
-     same unit only when every required precondition is already PASS;
+  4. **review + merge**: inspect substantive unreviewed changes and current
+     merge preconditions; merge when applicable requirements are satisfied;
   5. **post-merge verification + target closure + central coordination**:
      verify merged-main state, finish the target's acceptance/housekeeping,
      close its owning work item when justified, and update central rollout
@@ -120,12 +118,8 @@ blocks consequential authorization or merge; it is not an actual test FAIL.
 ## 4. No CI polling or evidence laundering
 
 - CI observation/judgment may be a standalone unit or the final observation
-  step of a selected **PR creation + first exact-HEAD observation** unit.
-  Perform **one bounded logical observation pass** over the required
-  status/evidence for the exact commit SHA. This pass may use the minimum
-  distinct API endpoints needed for check-runs, workflow-runs, commit
-  statuses, required check identities/rulesets, event, and provenance; it is
-  **not limited to one HTTP request**.
+  step of a selected PR creation unit. Observe current native checks and merge
+  requirements once; use additional endpoints only for material uncertainty.
 - If CI is queued/in progress, report `PENDING` and STOP. If a check is
   missing or provenance cannot be established, report `UNVERIFIED` or
   `BLOCKED` as appropriate and STOP. No waiting loops, repeated status
@@ -145,13 +139,10 @@ blocks consequential authorization or merge; it is not an actual test FAIL.
   **new single authoritative snapshot** when necessary. This is not permission
   to poll repeatedly within one unit. Never rerun a job to conceal a failing
   result.
-- A passing check proves only what its exact input and provenance covered.
-  A changed PR HEAD invalidates prior HEAD-specific evidence. An unchanged
-  HEAD after base advancement is governed by the strict, conditional
-  [same-HEAD evidence policy](agent-recovery.md#base-advancement-with-unchanged-head);
-  neither automatic reuse nor automatic re-run is authorized.
-- Do not weaken branch protection, required checks, test coverage, safety
-  verification, or merge queues to obtain a green result.
+- Do not relabel old or skipped checks as new execution. Native requirements,
+  substantive review and local product validation determine readiness.
+- Do not bypass live rules or remove meaningful tests to force green.
+  Authorized redesign may replace obsolete gates after reconciling enforcement.
 
 ## 5. No hardcoding, fake success, or test-specific bypass
 

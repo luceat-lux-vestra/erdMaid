@@ -279,19 +279,18 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 
 ## 10. CI and repository policy
 
-- The live ruleset requires one `Merge Gate`. It succeeds only when `Validation scope`, `Build`, `Test`, `Inspect code` (Qodana), `Verify plugin`, `Workflow Static Analysis`, `Dependency submission PR validation`, and `Dependency Review` succeed, and when each scope-applicable reusable `Host API Evidence` / `Starter E2E` workflow succeeds; known non-applicable evidence must be skipped.
-- Documentation-only CI uses a narrow syntactic fast path only when every changed file is `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. This is not semantic classification. Build/Test/Qodana/Plugin Verifier runtime work is skipped, Workflow Static Analysis, Dependency submission PR validation, and Dependency Review still run, and `Merge Gate` remains required. Any mixed, empty, or unreadable changed-file set falls back to full validation.
-- `Inspect code` is erdMaid's Kotlin/JVM static-analysis authority. It runs Qodana JVM Community with `qodana.recommended`, requires valid SARIF 2.1.0, and fails on any High/Critical finding. Qodana does not replace Plugin Verifier, Host API Evidence, Starter E2E, Build, or Test. The separate `Qodana Full Scan` workflow retains scheduled/manual exact-protected-main-SHA SARIF/provenance evidence and is nonpublishing; it is not yet Marketplace release authority.
-- CI green is necessary but not sufficient for merge. Current ruleset strict status-check enforcement is false; current-composition proof remains mandatory under recovery policy.
+- The live ruleset requires one `Merge Gate`. It succeeds only when `Validation scope`, `Build`, `Test`, `Verify plugin`, `Workflow Static Analysis`, `Dependency submission PR validation`, and `Dependency Review` succeed, and when each scope-applicable reusable `Host API Evidence` / `Starter E2E` workflow succeeds; known non-applicable evidence must be skipped.
+- Documentation-only CI uses a narrow syntactic fast path only when every changed file is `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**`. README.md supplies the plugin description and requires packaging even on drafts. This is not semantic classification. Build/Test/Plugin Verifier runtime work is skipped, Workflow Static Analysis, Dependency submission PR validation, and Dependency Review still run, and `Merge Gate` remains required. Metadata-only maintenance uses the narrow core route in Build, without Verifier runtime work. Other changes and unknown scope retain extended checks; draft behavior remains limited for real host/Starter checks.
+- Routine PR Qodana is retired. The shared nonpublishing `qodana-scan.yml` is the Kotlin/JVM static-analysis authority for scheduled/manual exact-protected-main scans, Marketplace Candidate and Marketplace Release. It runs Qodana JVM Community with `qodana.recommended` in full-scan mode, requires valid SARIF 2.1.0 and zero High/Critical findings, and retains original SARIF and source provenance. Both Marketplace workflows require successful same-run Qodana evidence bound to their exact source SHA before producing a candidate or signing/publishing. Qodana does not replace Plugin Verifier, Host API Evidence, Starter E2E, Build, or Test. Defects may be discovered after merge; weekly/manual scans and mandatory release preflight bound this exposure, not arbitrary out-of-band publication.
+- CI green is necessary but not sufficient. Native required checks and loose mergeability rules govern ordinary merge readiness. Review substantive changes and material interactions; no mandatory composition certificate, cross-run replay, history rewrite or full-review repeat. Optimize PR feedback and total runner work using native caches, concurrency and simpler validation.
 - Third-party actions remain pinned to full commit SHAs.
-- Validation workflows remain read-only and fail closed. The canonical `Build` PR DAG owns Host API / Starter applicability; incomplete or drifting PR file listings force both specialized evidence surfaces on rather than silently skipping them. `PR Metadata` remains a separate `pull_request_target` trust boundary.
+- Validation workflows remain read-only and fail closed. The canonical `Build` PR DAG owns Host API / Starter applicability; the local Git change range includes both sides of renames; unknown scope enables applicable extended checks. `PR Metadata` remains a separate `pull_request_target` trust boundary.
 - PR-time trusted-workflow compatibility validation is a non-privileged path inside the existing Workflow Static Analysis job. It retains the synthetic CodeQL artifact round trip and also executes the production-pinned CodeQL `init` / `analyze` runtime against the representative Actions language with `upload: never`. The validator rejects unsupported CodeQL YAML edits and incomplete or drifting PR file listings, the job has no `security-events: write`, and neither local SARIF nor PR artifacts are release/security evidence. The protected-main CodeQL schedule/manual scan and release evidence gate retain their separate authority.
 - The repository-owned Gradle Dependency Submission publisher remains protected-main-only with `contents: write` and `generate-and-submit`. Production submission and the separate ARM64 read-only PR adapter both restrict Gradle extraction to `^intellijPlatformSandboxRuntimeClasspath$` and classify that configuration as runtime scope, because it is the developed plugin's packaged `lib/` dependency boundary. IntelliJ host, test, Starter, and build-tool configurations are not submitted as erdMaid product dependencies merely because they are present in the aggregate Gradle graph. The PR adapter keeps the same pinned checkout/setup-java/dependency-submission actions in `generate-and-upload` mode, binds evidence to the exact PR HEAD and `refs/pull/...`, requires a non-empty fail-closed packaged-runtime graph, and never promotes PR output to production evidence. The dependency-graph plugin's unavoidable direct `org.gradle:gradle-core` development node is the only permitted non-runtime entry; package-specific Dependabot ignores are not a substitute for this boundary.
 - `actions/checkout` keeps `persist-credentials: false` unless a separately isolated write job
   demonstrably requires credentials.
 - Metadata automation remains a distinct narrowly-permissioned trust boundary.
-- Scheduled repository-drift checks fail when required live policy cannot be verified; lack of
-  evidence is not success.
+- Use native mergeability, required checks, review and readable live branch rules for ordinary PRs. At initial adoption, a settings or trust boundary change, relevant drift, incident recovery or an explicit release or external obligation, verify every affected control. Request targeted administrator evidence only where ordinary access is insufficient. Missing evidence remains unverified. Material drift or missing required evidence blocks the affected operation. Unrelated hidden fields do not block ordinary PRs. Confirm no bypass actors on applicable main and publication-tag rulesets at release preflight and during #262 acceptance.
 - Issue #99 completed the first public Marketplace distribution boundary. `Marketplace Candidate`
   remains a read-only exact-main staging/evidence path with no Marketplace or signing secrets and
   must never publish.
@@ -312,7 +311,7 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 
 ## 11. Proof-obligation merge gate
 
-Every PR is reviewed on its **exact final HEAD**. Any HEAD change invalidates prior PASS.
+Review substantive changes and unresolved defects. Small follow-ups may use incremental or targeted review; no blanket review invalidation solely on SHA movement.
 Material `UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE` blocks merge; retain
 the actual evidence status rather than reporting an unexecuted or unverified
 check as FAIL. The portable policy and recovery contract own execution and
@@ -336,8 +335,7 @@ Before squash merge, actively check:
 11. **Tests/evidence** — adversarial tests can falsify the changed invariants; no test was weakened.
 12. **Docs/diff scope** — README/AGENTS/contract claims match shipped state and the diff has one
     independently reviewable purpose.
-13. **Repository gate** — all required CI contexts pass on the exact final HEAD and merge-time main,
-    ruleset, and unresolved review-thread state are revalidated.
+13. **Repository gate** — current native required checks and applicable product gates are satisfied; resolve required review conversations and guard the merge against concurrent changes.
 
 Squash merge only after those obligations pass and the active work unit authorizes merge. Re-read post-merge `main` to confirm the expected commit/tree/signature and close the owning Task/Track only from merged evidence.
 

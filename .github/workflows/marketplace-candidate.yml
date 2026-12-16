@@ -28,8 +28,20 @@ jobs:
     uses: $/.github/workflows/java-lts.yml
     permissions: {}
 
-  candidate:
+  qodana_preflight:
+    name: Candidate Qodana preflight
     needs: java-lts
+    uses: $/.github/workflows/qodana-scan.yml
+    permissions:
+      contents: read
+    with:
+      java_lts: ${{ needs.java-lts.outputs.major }}
+      candidate_sha: ${{ github.sha }}
+      validate_candidate_version: true
+      candidate_version: ${{ inputs.version }}
+
+  candidate:
+    needs: [ java-lts, qodana_preflight ]
     name: Prepare Marketplace candidate
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -46,15 +58,21 @@ jobs:
           persist-credentials: false
 
       - name: Validate candidate identity and version
+        env:
+          QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/marketplace_candidate.py validate-version "$RELEASE_VERSION"
+          python3 scripts/marketplace_candidate.py validate-version -- "$RELEASE_VERSION"
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Marketplace candidates may only be prepared from refs/heads/main; got $GITHUB_REF"
             exit 1
           fi
           ACTUAL_SHA=$(git rev-parse HEAD)
+          if [ "$ACTUAL_SHA" != "$QODANA_SOURCE_SHA" ]; then
+            echo "::error::Candidate source differs from required Qodana scan."
+            exit 1
+          fi
           if [ "$ACTUAL_SHA" != "$GITHUB_SHA" ]; then
             echo "::error::Checked-out SHA does not match workflow SHA."
             exit 1

@@ -17,7 +17,7 @@ EXPECTED_PLUGIN_ID = "com.algorist.erdmaid"
 EXPECTED_VENDOR = "algorist"
 EXPECTED_SOURCE_URL = "https://github.com/luceat-lux-vestra/erdMaid"
 EXPECTED_LICENSE = "Apache-2.0"
-STABLE_SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+STABLE_SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 HEX_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
