@@ -237,18 +237,21 @@ def check_qodana_release_boundary(root):
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
+    validate_match = re.search(
+        r'(?m)^      - name: Validate Marketplace candidate version\n'
+        r'        if: \$\{\{ inputs\.validate_candidate_version \}\}\n'
+        r'        env:\n'
+        r'          RELEASE_VERSION: \$\{\{ inputs\.candidate_version \}\}\n'
+        r'        shell: bash\n'
+        r'        run: python3 scripts/marketplace_candidate\.py validate-version -- "\$RELEASE_VERSION"$',
+        job,
+    )
+    scan_match = re.search(r'(?m)^      - name: Qodana - Full Code Inspection$', job)
     if ("validate_candidate_version: true" not in candidate
             or "candidate_version: ${{ inputs.version }}" not in candidate
-            or not re.search(
-                r'(?m)^      - name: Validate Marketplace candidate version\n'
-                r'        if: \$\{\{ inputs\.validate_candidate_version \}\}\n'
-                r'        env:\n'
-                r'          RELEASE_VERSION: \$\{\{ inputs\.candidate_version \}\}\n'
-                r'        shell: bash\n'
-                r'        run: python3 scripts/marketplace_candidate\.py validate-version -- "\$RELEASE_VERSION"$',
-                job,
-            )
-            or job.index("Validate Marketplace candidate version") > job.index("Qodana - Full Code Inspection")):
+            or not validate_match
+            or not scan_match
+            or validate_match.start() > scan_match.start()):
         raise ValueError("Marketplace candidate must validate version before full Qodana")
     if "uses: JetBrains/qodana-action@" in read("build.yml"):
         raise ValueError("routine PR Qodana inspection restored")

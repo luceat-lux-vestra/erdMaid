@@ -138,17 +138,124 @@ def check_gradle_seed_input_paths(root):
 
 
 
-def check_readme_packaging_scope():
+def extract_scope_step_script():
     workflow = Path(ROOT, ".github/workflows/build.yml").read_text(encoding="utf-8")
-    loop = workflow.split("while IFS=", 1)[1].split('done < "$changed"', 1)[0]
-    cases = loop[loop.index('case "$file" in'):]
-    for path, docs_only in (("README.md", "false"), ("docs/README.md", "true"),
-                            ("CONTRIBUTING.md", "true"), ("src/Example.kt", "false")):
-        result = subprocess.check_output(
-            ["bash", "-eu", "-c", 'file=$1; docs_only=true\n' + cases +
-             '\nprintf "%s" "$docs_only"', "scope", path], text=True)
-        if result != docs_only:
-            raise AssertionError(f"unexpected docs-only route for {path}")
+    marker = "      - name: Select validation scope\n"
+    section = workflow.split(marker, 1)[1].split("\n  # Compile the plugin", 1)[0]
+    run_block = section.split("        run: |\n", 1)[1]
+    lines = []
+    for line in run_block.splitlines():
+        if not line:
+            lines.append("")
+        elif line.startswith("          "):
+            lines.append(line[10:])
+        else:
+            break
+    return "\n".join(lines) + "\n"
+
+
+def run_scope_step_on_repo(repo_dir, base_sha, head_sha, merge_sha, is_draft="false"):
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        raise AssertionError("bash executable not found")
+    with tempfile.TemporaryDirectory() as tmp:
+        script_path = Path(tmp, "scope.sh")
+        script_path.write_text(extract_scope_step_script(), encoding="utf-8")
+        out_path = Path(tmp, "github-output")
+        out_path.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env.update({
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": head_sha,
+            "MERGE_SHA": merge_sha,
+            "CHECKOUT_OUTCOME": "success",
+            "IS_DRAFT": is_draft,
+            "RUNNER_TEMP": tmp,
+            "GITHUB_OUTPUT": str(out_path),
+        })
+        subprocess.run([bash_bin, str(script_path)], cwd=repo_dir, env=env, check=True, capture_output=True, text=True)
+        outputs = {}
+        for line in out_path.read_text(encoding="utf-8").splitlines():
+            key, value = line.split("=", 1)
+            outputs[key] = value
+        return outputs
+
+
+def git_run(repo_dir, *args):
+    git_bin = shutil.which("git")
+    if not git_bin:
+        raise AssertionError("git executable not found")
+    result = subprocess.run(
+        [git_bin, *args], cwd=repo_dir, check=True, capture_output=True, text=True,
+    )
+    return result.stdout.strip()
+
+
+def check_readme_packaging_scope():
+    def create_fixture(main_setup, pr_setup):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp, "repo")
+            repo.mkdir()
+            git_run(repo, "init", "-b", "main")
+            git_run(repo, "config", "user.name", "Test")
+            git_run(repo, "config", "user.email", "test@example.com")
+            for rel, content in (
+                ("README.md", "initial\n"),
+                ("docs/README.md", "docs\n"),
+                ("CONTRIBUTING.md", "contrib\n"),
+                (".github/ISSUE_TEMPLATE/example.md", "line1\nline2\n"),
+            ):
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            git_run(repo, "add", ".")
+            git_run(repo, "commit", "-m", "init")
+            git_run(repo, "checkout", "-b", "pr")
+            pr_setup(repo)
+            git_run(repo, "add", "-A")
+            git_run(repo, "commit", "-m", "pr change")
+            head_sha = git_run(repo, "rev-parse", "HEAD")
+            git_run(repo, "checkout", "main")
+            if main_setup is not None:
+                main_setup(repo)
+                git_run(repo, "add", "-A")
+                git_run(repo, "commit", "-m", "main change")
+            base_sha = git_run(repo, "rev-parse", "HEAD")
+            git_run(repo, "merge", "--no-ff", "--no-edit", head_sha)
+            merge_sha = git_run(repo, "rev-parse", "HEAD")
+            return run_scope_step_on_repo(repo, base_sha, head_sha, merge_sha)
+
+    def write_file(rel, content):
+        def _apply(repo):
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return _apply
+
+    def rename_template_on_main(repo):
+        dest = repo / "src/test/resources/example.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".github/ISSUE_TEMPLATE/example.md").rename(dest)
+
+    expected_cases = [
+        ("README.md", None, write_file("README.md", "updated\n"),
+         {"docs_only": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("docs/README.md", None, write_file("docs/README.md", "updated\n"),
+         {"docs_only": "true", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("CONTRIBUTING.md", None, write_file("CONTRIBUTING.md", "updated\n"),
+         {"docs_only": "true", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("src/Example.kt", None, write_file("src/Example.kt", "class Example\n"),
+         {"docs_only": "false", "extended_required": "true", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("template-control", None, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"),
+         {"docs_only": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("template-renamed-on-main", rename_template_on_main, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"),
+         {"docs_only": "false", "extended_required": "true", "host_api_evidence": "false", "starter_e2e": "false"}),
+    ]
+    for name, main_setup, pr_setup, expected in expected_cases:
+        actual = create_fixture(main_setup, pr_setup)
+        if actual != expected:
+            raise AssertionError(f"unexpected scope outputs for {name}: {actual!r} != {expected!r}")
+    print("ok: validation scope git-merge fixtures")
 
 
 def main():

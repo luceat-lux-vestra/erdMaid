@@ -15,6 +15,7 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 # JetBrains native severity mapping:
@@ -49,8 +50,19 @@ def valid_message(message: Any) -> bool:
     )
 
 
+def valid_absolute_uri(uri: Any) -> bool:
+    if not isinstance(uri, str) or not uri or any(ch.isspace() for ch in uri):
+        return False
+    parsed = urlparse(uri)
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", parsed.scheme)) and bool(
+        parsed.netloc or parsed.path
+    )
+
+
 def valid_notification(item: Any, invocation: dict[str, Any]) -> bool:
     if not isinstance(item, dict) or not valid_message(item.get("message")):
+        return False
+    if "descriptor" in item and not isinstance(item["descriptor"], dict):
         return False
     if "level" in item:
         level = item["level"]
@@ -90,11 +102,15 @@ def check(path: Path, expected_sha: str) -> dict[str, Any]:
         require(isinstance(provenance, list), "Invalid Qodana versionControlProvenance")
         for entry in provenance:
             require(isinstance(entry, dict), "Invalid Qodana VCS entry")
+            require(
+                valid_absolute_uri(entry.get("repositoryUri")),
+                "Qodana VCS entry requires valid absolute repositoryUri",
+            )
             if "revisionId" in entry:
                 require(entry["revisionId"] == expected_sha, "Qodana source revision mismatch")
         tool = run.get("tool")
         driver = tool.get("driver") if isinstance(tool, dict) else None
-        require(isinstance(driver, dict) and driver.get("name") == "QDJVMC",
+        require(isinstance(driver, dict) and driver.get("name") in {"QDJVM", "QDJVMC"},
                 "Qodana JVM driver identity is missing or invalid")
         invocations = run.get("invocations")
         require(isinstance(invocations, list) and len(invocations) == 1,
@@ -108,9 +124,8 @@ def check(path: Path, expected_sha: str) -> dict[str, Any]:
             isinstance(override, dict)
             and isinstance(override.get("descriptor"), dict)
             and isinstance(override.get("configuration"), dict)
-            and ("level" not in override["configuration"] or (
-                isinstance(override["configuration"]["level"], str)
-                and override["configuration"]["level"] in {"none", "note", "warning", "error"}))
+            and isinstance(override["configuration"].get("level"), str)
+            and override["configuration"]["level"] in {"none", "note", "warning", "error"}
             for override in overrides), "Qodana notification configuration overrides are malformed")
         for notification_key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
             notifications = invocation.get(notification_key, [])
@@ -170,7 +185,7 @@ def check(path: Path, expected_sha: str) -> dict[str, Any]:
 def self_test() -> None:
     def report(results, **extra):
         return {"version": "2.1.0", "runs": [{
-            "tool": {"driver": {"name": "QDJVMC"}},
+            "tool": {"driver": {"name": "QDJVM"}},
             "invocations": [{"executionSuccessful": True, "exitCode": 0}],
             "results": results, **extra,
         }]}
@@ -179,15 +194,19 @@ def self_test() -> None:
         return {"ruleId": "Example", "message": {"text": "Example finding"}, "properties": properties}
 
     sha = "a" * 40
+    repo_uri = "https://github.com/luceat-lux-vestra/erdMaid.git"
     cases = [
-        ("matching-revision", report([], versionControlProvenance=[{"revisionId": sha}]), True),
+        ("matching-revision", report([], versionControlProvenance=[{"repositoryUri": repo_uri, "revisionId": sha}]), True),
+        ("missing-repo-uri", report([], versionControlProvenance=[{"revisionId": sha}]), False),
+        ("relative-repo-uri", report([], versionControlProvenance=[{"repositoryUri": "erdMaid.git", "revisionId": sha}]), False),
+        ("blank-repo-uri", report([], versionControlProvenance=[{"repositoryUri": " ", "revisionId": sha}]), False),
         ("bad-vcs-list", report([], versionControlProvenance={}), False),
         ("bad-vcs-record", report([], versionControlProvenance=[None]), False),
-        ("null-revision", report([], versionControlProvenance=[{"revisionId": None}]), False),
+        ("null-revision", report([], versionControlProvenance=[{"repositoryUri": repo_uri, "revisionId": None}]), False),
         ("conflicting-revision", report([], versionControlProvenance=[
-            {"revisionId": sha}, {"revisionId": "b" * 40}]), False),
+            {"repositoryUri": repo_uri, "revisionId": sha}, {"repositoryUri": repo_uri, "revisionId": "b" * 40}]), False),
         ("later-run-mismatch", {"version": "2.1.0", "runs": report([])["runs"] +
-            report([], versionControlProvenance=[{"revisionId": "b" * 40}])["runs"]}, False),
+            report([], versionControlProvenance=[{"repositoryUri": repo_uri, "revisionId": "b" * 40}])["runs"]}, False),
         ("empty-valid", report([]), True),
         ("lower-severity", report([finding(qodanaSeverity="Low"),
                                    finding(ideaSeverity="WEAK WARNING")]), True),
@@ -215,7 +234,7 @@ def self_test() -> None:
         ("bad-properties", report([{"message": {"text": "Example finding"}, "properties": []}]), False),
         ("non-array-results", report({}), False),
         ("wrong-driver", report([], tool={"driver": {"name": "Other"}}), False),
-        ("ultimate-driver", report([], tool={"driver": {"name": "QDJVM"}}), False),
+        ("legacy-community-driver", report([], tool={"driver": {"name": "QDJVMC"}}), True),
         ("missing-tool", report([], tool={}), False),
         ("failed-invocation", report([], invocations=[{"executionSuccessful": False, "exitCode": 1}]), False),
         ("missing-invocation", report([], invocations=[]), False),
@@ -252,6 +271,8 @@ def self_test() -> None:
             ("explicit-error", {"level": "error"}, {}, False),
             ("descriptor-dependent", {"descriptor": {"id": "Diagnostic"}}, {}, False),
             ("null-descriptor", {"descriptor": None}, {}, False),
+            ("explicit-note-null-descriptor", {"level": "note", "descriptor": None}, {}, False),
+            ("explicit-note-valid-descriptor", {"level": "note", "descriptor": {"id": "Diagnostic"}}, {}, True),
             ("override-dependent", {}, {"notificationConfigurationOverrides": [
                 {"descriptor": {"id": "Diagnostic"}, "configuration": {"level": "error"}}
             ]}, False),
@@ -273,6 +294,7 @@ def self_test() -> None:
             ("missing-descriptor", [{"configuration": {}}], False),
             ("missing-configuration", [{"descriptor": {"id": "Diagnostic"}}], False),
             ("malformed-configuration", [{"descriptor": {"id": "Diagnostic"}, "configuration": None}], False),
+            ("missing-override-level", [{"descriptor": {"id": "Diagnostic"}, "configuration": {}}], False),
             ("malformed-level", [{"descriptor": {"id": "Diagnostic"}, "configuration": {"level": []}}], False),
         ):
             invocation = {"executionSuccessful": True, "exitCode": 0,
