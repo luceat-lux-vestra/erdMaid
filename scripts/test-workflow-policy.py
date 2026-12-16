@@ -263,6 +263,10 @@ def check_readme_packaging_scope():
          {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
         ("checkout-failure-fail-closed", None, write_file("docs/README.md", "updated\n"), {"checkout_outcome": "failure"},
          {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("draft-defers-extended", None, write_file("src/Example.kt", "class Example\n"), {"is_draft": "true"},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("draft-run-full-e2e-defers", None, write_file("src/Example.kt", "class Example\n"), {"is_draft": "true", "request_full": "true"},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
         ("template-renamed-on-main", rename_template_on_main, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"), {},
          {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
     ]
@@ -330,6 +334,15 @@ def main():
             os.path.join(root, ".github/workflows/build.yml"),
             "    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}\n",
             "    if: ${{ github.event_name == 'pull_request' }}\n",
+        ),
+        "must use exact always()",
+    )
+    expect_failure(
+        "merge gate literal name with label skip",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}\n",
+            "    name: Merge Gate\n",
         ),
         "must use exact always()",
     )

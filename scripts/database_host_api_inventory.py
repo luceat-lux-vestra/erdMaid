@@ -3,13 +3,29 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Callable
+
+EXPECTED_IDEA_HOST_TEST_CLASS = "com.algorist.erdmaid.host.DatabaseHostApiPathTest"
+EXPECTED_IDEA_HOST_TEST_CASES = (
+    "records exact maintained IDEA home for host API inventory",
+    "maintained IDEA runtime exposes nonexpanding direct selection preflight symbols",
+    "maintained IDEA runtime can invoke quarantined selection symbol",
+)
+EXPECTED_IDEA_TARGET_EVIDENCE = {
+    "product": "IntelliJ IDEA",
+    "version": "2026.3",
+    "build": "IU-263.7307.200",
+    "databasePlugin": "com.intellij.database",
+    "databasePluginVersion": "263.7307.200",
+}
 
 EXACT_ANCHOR_CLASSES = (
     "com.intellij.database.view.DatabaseContextFun",
@@ -163,13 +179,100 @@ def render_log(inventory: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print("usage: database_host_api_inventory.py <ide-home> <output-json>", file=sys.stderr)
-        return 2
+def verify_idea_host_evidence(junit_xml: Path, evidence_dir: Path) -> Path:
+    """Require all three passing IDEA host JUnit cases and fresh target evidence."""
+    if not junit_xml.is_file():
+        raise InventoryError(f"Missing IDEA host JUnit report: {junit_xml}")
     try:
-        inventory = collect_inventory(Path(argv[1]))
-        write_inventory(Path(argv[2]), inventory)
+        root = ET.parse(junit_xml).getroot()
+    except ET.ParseError as exc:
+        raise InventoryError(f"Malformed IDEA host JUnit report {junit_xml}: {exc}") from exc
+
+    suite = root if root.tag == "testsuite" else root.find("testsuite")
+    if suite is None:
+        raise InventoryError(f"Missing <testsuite> in IDEA host JUnit report: {junit_xml}")
+    for counter in ("failures", "errors", "skipped"):
+        raw_val = suite.attrib.get(counter, "0")
+        try:
+            count = int(raw_val)
+        except ValueError as exc:
+            raise InventoryError(f"Invalid testsuite {counter}={raw_val!r} in {junit_xml}") from exc
+        if count != 0:
+            raise InventoryError(f"IDEA host JUnit suite reported {counter}={count} in {junit_xml}")
+
+    passing_cases: set[str] = set()
+    for case in suite.findall("testcase"):
+        if case.attrib.get("classname") != EXPECTED_IDEA_HOST_TEST_CLASS:
+            continue
+        name = case.attrib.get("name", "").strip()
+        if not name:
+            raise InventoryError(f"Unnamed testcase in {junit_xml}")
+        for bad_tag in ("failure", "error", "skipped"):
+            if case.find(bad_tag) is not None:
+                raise InventoryError(f"IDEA host test case {name!r} has <{bad_tag}> in {junit_xml}")
+        if name in passing_cases:
+            raise InventoryError(f"Duplicate IDEA host test case {name!r} in {junit_xml}")
+        passing_cases.add(name)
+
+    expected_cases = set(EXPECTED_IDEA_HOST_TEST_CASES)
+    if passing_cases != expected_cases:
+        missing = sorted(expected_cases - passing_cases)
+        unexpected = sorted(passing_cases - expected_cases)
+        raise InventoryError(
+            f"IDEA host test cases mismatch: missing={missing!r}, unexpected={unexpected!r}"
+        )
+
+    idea_home_path = evidence_dir / "idea-home.txt"
+    if not idea_home_path.is_file():
+        raise InventoryError(f"Missing IDEA home evidence file: {idea_home_path}")
+    idea_home_text = idea_home_path.read_text(encoding="utf-8").strip()
+    if not idea_home_text:
+        raise InventoryError(f"Empty IDEA home evidence file: {idea_home_path}")
+
+    target_evidence_path = evidence_dir / "target-evidence.txt"
+    if not target_evidence_path.is_file():
+        raise InventoryError(f"Missing IDEA target evidence file: {target_evidence_path}")
+    observed_evidence: dict[str, str] = {}
+    for line in target_evidence_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if "=" not in line:
+            raise InventoryError(f"Malformed target evidence line {line!r} in {target_evidence_path}")
+        k, v = line.split("=", 1)
+        observed_evidence[k.strip()] = v.strip()
+
+    for key, expected_val in EXPECTED_IDEA_TARGET_EVIDENCE.items():
+        actual_val = observed_evidence.get(key)
+        if actual_val != expected_val:
+            raise InventoryError(
+                f"IDEA target evidence mismatch for {key}: expected {expected_val!r}, got {actual_val!r}"
+            )
+    return Path(idea_home_text)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 3 and not argv[1].startswith("-"):
+        ide_home = Path(argv[1])
+        output_path = Path(argv[2])
+        try:
+            inventory = collect_inventory(ide_home)
+            write_inventory(output_path, inventory)
+            print(render_log(inventory), flush=True)
+        except InventoryError as exc:
+            print(f"::error::DatabaseTools host API inventory failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    parser = argparse.ArgumentParser(description="Verify IDEA host evidence and collect DatabaseTools inventory.")
+    parser.add_argument("--verify-idea-junit", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    try:
+        args = parser.parse_args(argv[1:])
+        ide_home = verify_idea_host_evidence(args.verify_idea_junit, args.evidence_dir)
+        inventory = collect_inventory(ide_home)
+        write_inventory(args.output, inventory)
         print(render_log(inventory), flush=True)
     except InventoryError as exc:
         print(f"::error::DatabaseTools host API inventory failed: {exc}", file=sys.stderr)

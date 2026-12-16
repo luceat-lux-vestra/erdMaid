@@ -63,13 +63,12 @@ def check_entries(root, entries, classification):
             raise ValueError(f"{classification} {entry['context']!r} names missing job {entry['job']!r}")
         name = re.search(r"^    name:\s*(.+?)\s*$", job, re.MULTILINE)
         job_name = name.group(1).strip("\"'") if name else None
-        allowed_merge_gate_names = {
-            entry["context"],
-            "${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}",
-        }
         if not name or (
             job_name != entry["context"]
-            and not (entry["context"] == "Merge Gate" and job_name in allowed_merge_gate_names)
+            and not (
+                entry["context"] == "Merge Gate"
+                and job_name == "${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}"
+            )
         ):
             observed = name.group(1).strip() if name else "<missing>"
             raise ValueError(f"{entry['context']!r} does not match job name {observed!r}")
@@ -79,11 +78,15 @@ def check_entries(root, entries, classification):
         job_if = re.search(r"^    if:\s*(.+?)\s*$", job, re.MULTILINE)
         job_if_value = job_if.group(1).strip() if job_if else None
         if entry["context"] == "Merge Gate":
-            if job_if_value not in {
-                "${{ always() }}",
-                "always()",
-                "${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}",
-            }:
+            valid_pairs = {
+                ("Merge Gate", "${{ always() }}"),
+                ("Merge Gate", "always()"),
+                (
+                    "${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}",
+                    "${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}",
+                ),
+            }
+            if (job_name, job_if_value) not in valid_pairs:
                 raise ValueError("Merge Gate must use exact always() so failed dependencies cannot skip the gate")
             needs = re.search(r"^    needs:\s*\[([^]]+)\]\s*$", job, re.MULTILINE)
             if needs is None:

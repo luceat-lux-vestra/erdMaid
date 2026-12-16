@@ -45,15 +45,18 @@ jobs:
       - name: Check inventory negative controls
         run: python3 scripts/test_database_host_api_inventory.py
 
+      - name: Clean prior IDEA host API evidence
+        run: rm -rf build/reports/hostApiEvidence/idea build/test-results/test
+
       - name: Resolve exact IDEA DatabaseTools runtime
         run: ./gradlew --no-daemon test --tests com.algorist.erdmaid.host.DatabaseHostApiPathTest
 
       - name: Collect exact IDEA host API evidence
         run: |
-          IDE_HOME="$(cat build/reports/hostApiEvidence/idea/idea-home.txt)"
           python3 scripts/database_host_api_inventory.py \
-            "$IDE_HOME" \
-            build/reports/hostApiEvidence/idea/api-inventory.json
+            --verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml \
+            --evidence-dir build/reports/hostApiEvidence/idea \
+            --output build/reports/hostApiEvidence/idea/api-inventory.json
 
       - name: Upload IDEA API evidence
         if: ${{ always() }}

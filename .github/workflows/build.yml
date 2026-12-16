@@ -99,6 +99,7 @@ jobs:
           fi
 
           if [ "${EVENT_NAME:-pull_request}" = "pull_request" ] && [ "${IS_DRAFT:-false}" = true ]; then
+            full_qualification=false
             extended_required=false
             host_api_evidence=false
             starter_e2e=false
@@ -807,6 +808,13 @@ jobs:
               *) echo "::error::Validation scope output is invalid"; failed=1 ;;
             esac
           done
+
+          if [ "$EXTENDED_REQUIRED" != "$FULL_QUALIFICATION" ] ||
+             [ "$HOST_API_REQUIRED" != "$FULL_QUALIFICATION" ] ||
+             [ "$STARTER_E2E_REQUIRED" != "$FULL_QUALIFICATION" ]; then
+            echo "::error::Tiered qualification flags diverged: full=$FULL_QUALIFICATION extended=$EXTENDED_REQUIRED host=$HOST_API_REQUIRED starter=$STARTER_E2E_REQUIRED"
+            failed=1
+          fi
 
           require_conditional "Verify plugin" "$EXTENDED_REQUIRED" "$VERIFY_RESULT"
           require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"

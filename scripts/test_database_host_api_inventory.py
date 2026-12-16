@@ -9,9 +9,13 @@ from pathlib import Path
 
 from database_host_api_inventory import (
     EXACT_ANCHOR_CLASSES,
+    EXPECTED_IDEA_HOST_TEST_CASES,
+    EXPECTED_IDEA_HOST_TEST_CLASS,
+    EXPECTED_IDEA_TARGET_EVIDENCE,
     InventoryError,
     class_entry,
     collect_inventory,
+    verify_idea_host_evidence,
 )
 
 
@@ -100,6 +104,78 @@ class DatabaseHostApiInventoryTests(unittest.TestCase):
 
             with self.assertRaisesRegex(InventoryError, "javap failed"):
                 collect_inventory(ide, javap_runner=fail)
+
+    def _write_idea_evidence(
+        self,
+        root: Path,
+        *,
+        cases: tuple[str, ...] = EXPECTED_IDEA_HOST_TEST_CASES,
+        skipped_case: str | None = None,
+        target_overrides: dict[str, str] | None = None,
+    ) -> tuple[Path, Path]:
+        junit_xml = root / "TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml"
+        case_nodes = []
+        for name in cases:
+            if name == skipped_case:
+                case_nodes.append(
+                    f'  <testcase name="{name}" classname="{EXPECTED_IDEA_HOST_TEST_CLASS}" time="0.01"><skipped/></testcase>'
+                )
+            else:
+                case_nodes.append(
+                    f'  <testcase name="{name}" classname="{EXPECTED_IDEA_HOST_TEST_CLASS}" time="0.10"/>'
+                )
+        skipped_attr = "1" if skipped_case else "0"
+        junit_xml.write_text(
+            f'<testsuite name="{EXPECTED_IDEA_HOST_TEST_CLASS}" tests="{len(cases)}" skipped="{skipped_attr}" failures="0" errors="0">\n'
+            + "\n".join(case_nodes)
+            + "\n</testsuite>\n",
+            encoding="utf-8",
+        )
+        evidence_dir = root / "evidence"
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        ide = self._ide(root)
+        (evidence_dir / "idea-home.txt").write_text(f"{ide}\n", encoding="utf-8")
+        target = dict(EXPECTED_IDEA_TARGET_EVIDENCE)
+        if target_overrides:
+            target.update(target_overrides)
+        (evidence_dir / "target-evidence.txt").write_text(
+            "\n".join(f"{k}={v}" for k, v in target.items()) + "\n",
+            encoding="utf-8",
+        )
+        return junit_xml, evidence_dir
+
+    def test_verify_idea_host_evidence_accepts_three_passing_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            junit_xml, evidence_dir = self._write_idea_evidence(Path(temp))
+            resolved = verify_idea_host_evidence(junit_xml, evidence_dir)
+            self.assertEqual(Path(temp) / "IDE", resolved)
+
+    def test_verify_idea_host_evidence_rejects_missing_case(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            junit_xml, evidence_dir = self._write_idea_evidence(
+                Path(temp),
+                cases=EXPECTED_IDEA_HOST_TEST_CASES[:2],
+            )
+            with self.assertRaisesRegex(InventoryError, "missing="):
+                verify_idea_host_evidence(junit_xml, evidence_dir)
+
+    def test_verify_idea_host_evidence_rejects_skipped_case(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            junit_xml, evidence_dir = self._write_idea_evidence(
+                Path(temp),
+                skipped_case=EXPECTED_IDEA_HOST_TEST_CASES[1],
+            )
+            with self.assertRaisesRegex(InventoryError, "skipped=1"):
+                verify_idea_host_evidence(junit_xml, evidence_dir)
+
+    def test_verify_idea_host_evidence_rejects_target_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            junit_xml, evidence_dir = self._write_idea_evidence(
+                Path(temp),
+                target_overrides={"build": "IU-999.0.0"},
+            )
+            with self.assertRaisesRegex(InventoryError, "mismatch for build"):
+                verify_idea_host_evidence(junit_xml, evidence_dir)
 
 
 if __name__ == "__main__":
