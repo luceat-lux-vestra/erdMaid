@@ -110,12 +110,12 @@ dependencies {
     add("integrationTestImplementation", "com.h2database:h2:2.5.252")
     // SQLite reproduces #238 against the actual JetBrains SQLite metadata adapter.
     // The default Xerial JAR includes desktop native libraries and is copied only to Starter config.
-    add("integrationTestImplementation", "org.xerial:sqlite-jdbc:3.54.1.0")
+    add("integrationTestImplementation", "org.xerial:sqlite-jdbc:3.55.0.0")
 
     // Security-align only the process-level Starter/E2E tooling graph. These are not plugin
     // runtime dependencies; remove the constraints when JetBrains' Starter graph carries
     // equivalent-or-newer fixed versions natively.
-    add("integrationTestImplementation", platform("io.netty:netty-bom:4.2.21.Final"))
+    add("integrationTestImplementation", platform("io.netty:netty-bom:4.2.22.Final"))
     add("integrationTestImplementation", platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
     add("integrationTestImplementation", platform("tools.jackson:jackson-bom:3.3.0"))
     add("integrationTestImplementation", platform("io.opentelemetry:opentelemetry-bom:1.68.0"))
