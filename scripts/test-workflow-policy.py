@@ -154,7 +154,16 @@ def extract_scope_step_script():
     return "\n".join(lines) + "\n"
 
 
-def run_scope_step_on_repo(repo_dir, base_sha, head_sha, merge_sha, is_draft="false"):
+def run_scope_step_on_repo(
+    repo_dir,
+    base_sha,
+    head_sha,
+    merge_sha,
+    is_draft="false",
+    event_name="pull_request",
+    request_full="false",
+    checkout_outcome="success",
+):
     bash_bin = shutil.which("bash")
     if not bash_bin:
         raise AssertionError("bash executable not found")
@@ -165,11 +174,13 @@ def run_scope_step_on_repo(repo_dir, base_sha, head_sha, merge_sha, is_draft="fa
         out_path.write_text("", encoding="utf-8")
         env = os.environ.copy()
         env.update({
+            "EVENT_NAME": event_name,
             "BASE_SHA": base_sha,
             "HEAD_SHA": head_sha,
             "MERGE_SHA": merge_sha,
-            "CHECKOUT_OUTCOME": "success",
+            "CHECKOUT_OUTCOME": checkout_outcome,
             "IS_DRAFT": is_draft,
+            "REQUEST_FULL": request_full,
             "RUNNER_TEMP": tmp,
             "GITHUB_OUTPUT": str(out_path),
         })
@@ -192,7 +203,7 @@ def git_run(repo_dir, *args):
 
 
 def check_readme_packaging_scope():
-    def create_fixture(main_setup, pr_setup):
+    def create_fixture(main_setup, pr_setup, **kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp, "repo")
             repo.mkdir()
@@ -223,7 +234,7 @@ def check_readme_packaging_scope():
             base_sha = git_run(repo, "rev-parse", "HEAD")
             git_run(repo, "merge", "--no-ff", "--no-edit", head_sha)
             merge_sha = git_run(repo, "rev-parse", "HEAD")
-            return run_scope_step_on_repo(repo, base_sha, head_sha, merge_sha)
+            return run_scope_step_on_repo(repo, base_sha, head_sha, merge_sha, **kwargs)
 
     def write_file(rel, content):
         def _apply(repo):
@@ -238,21 +249,29 @@ def check_readme_packaging_scope():
         (repo / ".github/ISSUE_TEMPLATE/example.md").rename(dest)
 
     expected_cases = [
-        ("README.md", None, write_file("README.md", "updated\n"),
-         {"docs_only": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
-        ("docs/README.md", None, write_file("docs/README.md", "updated\n"),
-         {"docs_only": "true", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
-        ("CONTRIBUTING.md", None, write_file("CONTRIBUTING.md", "updated\n"),
-         {"docs_only": "true", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
-        ("src/Example.kt", None, write_file("src/Example.kt", "class Example\n"),
-         {"docs_only": "false", "extended_required": "true", "host_api_evidence": "false", "starter_e2e": "false"}),
-        ("template-control", None, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"),
-         {"docs_only": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
-        ("template-renamed-on-main", rename_template_on_main, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"),
-         {"docs_only": "false", "extended_required": "true", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("README.md", None, write_file("README.md", "updated\n"), {},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("docs/README.md", None, write_file("docs/README.md", "updated\n"), {},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("CONTRIBUTING.md", None, write_file("CONTRIBUTING.md", "updated\n"), {},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("src/Example.kt-fast-pr", None, write_file("src/Example.kt", "class Example\n"), {},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("run-full-e2e-label", None, write_file("docs/README.md", "updated\n"), {"request_full": "true"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("push-main-full", None, write_file("docs/README.md", "updated\n"), {"event_name": "push"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("checkout-failure-fail-closed", None, write_file("docs/README.md", "updated\n"), {"checkout_outcome": "failure"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("draft-defers-extended", None, write_file("src/Example.kt", "class Example\n"), {"is_draft": "true"},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("draft-run-full-e2e-defers", None, write_file("src/Example.kt", "class Example\n"), {"is_draft": "true", "request_full": "true"},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("template-renamed-on-main", rename_template_on_main, write_file(".github/ISSUE_TEMPLATE/example.md", "line1\nline2-pr\n"), {},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
     ]
-    for name, main_setup, pr_setup, expected in expected_cases:
-        actual = create_fixture(main_setup, pr_setup)
+    for name, main_setup, pr_setup, kwargs, expected in expected_cases:
+        actual = create_fixture(main_setup, pr_setup, **kwargs)
         if actual != expected:
             raise AssertionError(f"unexpected scope outputs for {name}: {actual!r} != {expected!r}")
     print("ok: validation scope git-merge fixtures")
@@ -286,7 +305,7 @@ def main():
         "renamed required job",
         lambda root: replace(
             os.path.join(root, ".github/workflows/build.yml"),
-            "    name: Merge Gate\n",
+            "    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}\n",
             "    name: Merge Gate renamed\n",
         ),
         "does not match job name",
@@ -313,8 +332,17 @@ def main():
         "merge gate without always",
         lambda root: replace(
             os.path.join(root, ".github/workflows/build.yml"),
-            "    if: ${{ always() }}\n",
+            "    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e') }}\n",
             "    if: ${{ github.event_name == 'pull_request' }}\n",
+        ),
+        "must use exact always()",
+    )
+    expect_failure(
+        "merge gate literal name with label skip",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e' && 'Unrelated label' || 'Merge Gate' }}\n",
+            "    name: Merge Gate\n",
         ),
         "must use exact always()",
     )
@@ -420,7 +448,7 @@ def main():
         "merge gate does not aggregate dependency-submission result",
         lambda root: replace(
             os.path.join(root, ".github/workflows/build.yml"),
-            '            "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_VALIDATION_RESULT" \\\n',
+            '          require_conditional "Dependency submission PR validation" "$pr_only_required" "$DEPENDENCY_SUBMISSION_VALIDATION_RESULT"\n',
             "",
         ),
         "must aggregate dependencySubmissionValidation result",
