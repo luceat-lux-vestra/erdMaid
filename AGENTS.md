@@ -2,7 +2,7 @@
 
 Read and apply these repository-local authorities before working:
 
-- [Portable execution and engineering integrity](docs/engineering/agent-execution-policy.md): EG-AI-001, replacement-first design, authorization, CI observation, and integrity.
+- [Portable AI-assisted execution governance](docs/engineering/agent-execution-policy.md): EG-AI-001 (v2) — 3-layer model, authorization, bounded work units, review isolation, replacement-first design, native CI observation, and anti-hardcoding.
 - [Agent recovery](docs/engineering/agent-recovery.md): one durable checkpoint, mutation recovery and concurrent-update safety.
 - [Engineering contract](docs/engineering/engineering-contract.md): architecture, implementation boundaries, test, CI and merge obligations.
 - [Product and fidelity contract](docs/product-fidelity-contract.md) and [baseline scenarios](docs/product-baseline-scenarios.yaml): required user-visible behavior and falsification evidence.
