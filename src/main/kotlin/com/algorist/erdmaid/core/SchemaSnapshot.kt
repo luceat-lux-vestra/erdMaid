@@ -213,9 +213,9 @@ data class TableSnapshot(
         require(columns.map { it.id }.distinct().size == columns.size) {
             "Column identities must be unique within a table snapshot"
         }
-        require(columns.zipWithNext().all { (left, right) ->
+        require(columns.zipWithNext { left, right ->
             left.sourcePosition < right.sourcePosition
-        }) {
+        }.all { it }) {
             "Columns must preserve strictly increasing source positions"
         }
 

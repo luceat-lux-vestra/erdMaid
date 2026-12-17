@@ -380,7 +380,8 @@ internal object JetBrainsDatabaseHost {
             val snapshots = ArrayList<ColumnSnapshot>(columns.size)
             val byName = LinkedHashMap<String, ColumnId>(columns.size)
             val columnObjectsByName = LinkedHashMap<String, DasColumn>(columns.size)
-            for ((index, column) in columns.withIndex()) {
+            for (index in columns.indices) {
+                val column = columns[index]
                 val columnId = ColumnId(tableId, column.name)
                 if (byName.putIfAbsent(column.name, columnId) != null ||
                     columnObjectsByName.putIfAbsent(column.name, column) != null

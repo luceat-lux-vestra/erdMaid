@@ -38,9 +38,9 @@ data class ErdGraph(
         require(tables.map { it.snapshot.id }.distinct().size == tables.size) {
             "ER graph table identities must be unique"
         }
-        require(tables.zipWithNext().all { (left, right) ->
+        require(tables.zipWithNext { left, right ->
             compareTableId(left.snapshot.id, right.snapshot.id) < 0
-        }) {
+        }.all { it }) {
             "ER graph tables must be in canonical identity order"
         }
 

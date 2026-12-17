@@ -797,7 +797,9 @@ class LiveIdeSmokeTest {
             timeout = 2.minutes,
             getter = { databaseTree.collectExpandedPaths().map { it.path } },
             checker = { visiblePaths ->
-                requiredRows.all { (schema, table) ->
+                requiredRows.all { row ->
+                    val schema = row.first
+                    val table = row.second
                     visiblePaths.count { path ->
                         path.last().matchesDatabaseTreeLabel(table) &&
                             path.any { it.matchesDatabaseTreeLabel(schema) } &&
