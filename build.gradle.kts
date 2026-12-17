@@ -9,10 +9,21 @@ import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 repositories {
-    mavenCentral()
-
     intellijPlatform {
         defaultRepositories()
+    }
+
+    mavenCentral {
+        content {
+            // Keep JetBrains-only IDE/Platform groups out of Maven Central so shared
+            // CI runners do not exhaust Maven Central rate limits (HTTP 429) on
+            // lookups that belong exclusively to JetBrains repositories, while still
+            // allowing Maven Central artifacts such as org.jetbrains.intellij.plugins:verifier-cli.
+            excludeGroupByRegex("com\\.jetbrains\\.intellij(\\..*)?")
+            excludeGroup("idea")
+            excludeGroup("com.jetbrains.rd")
+            excludeGroup("com.jetbrains.infra")
+        }
     }
 }
 

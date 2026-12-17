@@ -76,6 +76,8 @@ private interface TrialAvailabilityRemote {
 private interface DatabaseTreeSelectionRef {
     fun expandRow(row: Int)
     fun setSelectionRows(rows: IntArray)
+    fun scrollRowToVisible(row: Int)
+    fun requestFocusInWindow(): Boolean
 }
 
 @Remote("com.intellij.openapi.application.ApplicationInfo")
@@ -1255,7 +1257,11 @@ class LiveIdeSmokeTest {
         val rightClickRow = selectedRows.single {
             it.path.last().matchesDatabaseTreeLabel(rightClickName)
         }.row
-        databaseTree.rightClickRow(rightClickRow)
+        openDatabaseTreeContextMenu(
+            databaseTree = databaseTree,
+            selectionRows = selectedRows.map { it.row }.toIntArray(),
+            rightClickRow = rightClickRow,
+        )
         val popupSelection = databaseTree.collectSelectedPaths()
         assertEquals(
             selectedObjects.size,
@@ -1284,6 +1290,36 @@ class LiveIdeSmokeTest {
             timeout = 30.seconds,
         ).click()
         return true
+    }
+
+    private fun Driver.openDatabaseTreeContextMenu(
+        databaseTree: JTreeUiComponent,
+        selectionRows: IntArray,
+        rightClickRow: Int,
+    ) {
+        val treeRef = cast(databaseTree.component, DatabaseTreeSelectionRef::class)
+        // After datasource creation/refresh in IDEA 2026.3, Database Tools can
+        // asynchronously open and focus console.sql while the tree is being interacted
+        // with, and the tree can exceed the tool-window viewport height. Scroll the
+        // target row into view, focus the tree on EDT, and retry the native right-click
+        // if an asynchronous focus transfer dismissed the popup before it materialized.
+        for (attempt in 1..3) {
+            withContext(OnDispatcher.EDT) {
+                treeRef.setSelectionRows(selectionRows)
+                treeRef.scrollRowToVisible(rightClickRow)
+                treeRef.requestFocusInWindow()
+            }
+            databaseTree.rightClickRow(rightClickRow)
+            val opened = runCatching {
+                waitFor("Database tree context menu opens (attempt $attempt)", timeout = 5.seconds) {
+                    ui.popups().list().isNotEmpty()
+                }
+                true
+            }.getOrDefault(false)
+            if (opened) {
+                return
+            }
+        }
     }
 
     private fun IdeaFrameUI.erdMaidDatabaseToolWindow(
