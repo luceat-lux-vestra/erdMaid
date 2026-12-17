@@ -9,7 +9,18 @@ import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 repositories {
-    mavenCentral()
+    mavenCentral {
+        content {
+            // Keep JetBrains IntelliJ Platform and Plugin Verifier artifacts out of
+            // Maven Central so shared CI runners do not fail with HTTP 429 on
+            // lookups that belong exclusively to JetBrains repositories.
+            excludeGroup("org.jetbrains.intellij.plugins")
+            excludeGroupByRegex("com\\.jetbrains\\.intellij(\\..*)?")
+            excludeGroup("idea")
+            excludeGroup("com.jetbrains.rd")
+            excludeGroup("com.jetbrains.infra")
+        }
+    }
 
     intellijPlatform {
         defaultRepositories()
