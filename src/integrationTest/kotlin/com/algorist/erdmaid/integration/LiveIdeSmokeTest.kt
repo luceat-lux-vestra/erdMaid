@@ -114,7 +114,8 @@ private fun Driver.clipboardText(): String? =
  * the actual Database Tools metadata path while the visible
  * SQL identifiers and popup gesture simultaneously cover the #234 readability and #237 eligibility
  * regressions. Unit tests still own exhaustive semantic truth tables; this test owns the real IDE
- * process, Database tool-window selection, popup action and IDE clipboard boundary.
+ * process, Database tool-window selection, popup action and IDE clipboard boundary. An H2 fixture
+ * with both the composite UNIQUE and an independent UNIQUE on USER_ID must never export MANY.
  */
 class LiveIdeSmokeTest {
     private val pluginPath = pathOf(System.getProperty("path.to.build.plugin")).toAbsolutePath()
@@ -252,7 +253,7 @@ class LiveIdeSmokeTest {
                     // Tables-group scenario. Remove it after the negative proof and synchronize
                     // the actual Database Tools tree before exporting the whole group.
                     h2.dropCompositeNullableTable()
-                    refreshH2DataSourceAfterFixtureChange()
+                    refreshH2DataSourceAfterFixtureChange(removedTable = H2_COMPOSITE_OPTIONAL_TABLE)
                     assertSelfReferenceH2Scenario()
                     assertIdentifyingOneToZeroOrOneH2Scenario()
                     assertSelectedSubgraphH2Scenario()
@@ -260,6 +261,15 @@ class LiveIdeSmokeTest {
                     assertDuplicateNamesAcrossSchemasH2Scenario()
                     assertQuotedCaseSensitiveH2Scenario()
                     assertViewOnlyActionSuppressed()
+                    // Only now add the singleton UNIQUE. Keep it out of the whole Tables-group case.
+                    h2.createIndependentSingletonUniqueTable()
+                    refreshH2DataSourceAfterFixtureChange(expectedTable = H2_SINGLETON_UNIQUE_ORDERS_TABLE)
+                    assertRelevantUniqueNeverClaimsMany(
+                        dataSourceName = H2_DRIVER_NAME,
+                        ordersTable = H2_SINGLETON_UNIQUE_ORDERS_TABLE,
+                        usersTable = H2_USERS_TABLE,
+                        sentinel = "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE",
+                    )
 
                     createDataSourceThroughDatabaseTools(
                         dataSourceType = "SQLite",
@@ -287,7 +297,12 @@ class LiveIdeSmokeTest {
                         "unchanged SQLite Database Tools selection must export byte-identical Mermaid text",
                     )
 
-                    assertRelevantUniqueSQLiteNeverClaimsMany()
+                    assertRelevantUniqueNeverClaimsMany(
+                        dataSourceName = SQLITE_DRIVER_NAME,
+                        ordersTable = SQLITE_RELEVANT_ORDERS_TABLE,
+                        usersTable = SQLITE_RELEVANT_USERS_TABLE,
+                        sentinel = "ERDMAID_E2E_SQLITE_RELEVANT_UNIQUE",
+                    )
                     assertMixedViewSelectionFailsClosed()
                     assertCrossDataSourceSelectionFailsClosed()
                 }
@@ -632,7 +647,10 @@ class LiveIdeSmokeTest {
         )
     }
 
-    private fun Driver.refreshH2DataSourceAfterFixtureChange() {
+    private fun Driver.refreshH2DataSourceAfterFixtureChange(
+        expectedTable: String = H2_ACCOUNT_TABLE,
+        removedTable: String? = null,
+    ) {
         val databaseTree = currentDatabaseTree()
         val sources = databaseTree.collectExpandedPaths().filter { path ->
             path.path.last().matchesDatabaseTreeLabel(H2_DRIVER_NAME)
@@ -658,14 +676,14 @@ class LiveIdeSmokeTest {
                 )
             }
         }
-        expandDatabaseTreeContainers(databaseTree, H2_DRIVER_NAME, setOf(H2_ACCOUNT_TABLE))
+        expandDatabaseTreeContainers(databaseTree, H2_DRIVER_NAME, setOf(expectedTable))
         waitFor(
-            message = "removed negative fixture is absent from synchronized PUBLIC tables",
+            message = "updated fixture is reflected in synchronized PUBLIC tables",
             timeout = 2.minutes,
         ) {
             val visible = databaseTree.collectExpandedPaths()
-            visible.any { it.path.last().matchesDatabaseTreeLabel(H2_ACCOUNT_TABLE) } &&
-                visible.none { it.path.last().matchesDatabaseTreeLabel(H2_COMPOSITE_OPTIONAL_TABLE) }
+            visible.any { it.path.last().matchesDatabaseTreeLabel(expectedTable) } &&
+                (removedTable == null || visible.none { it.path.last().matchesDatabaseTreeLabel(removedTable) })
         }
     }
 
@@ -1005,18 +1023,22 @@ class LiveIdeSmokeTest {
         return line.trimStart().substringBefore("[")
     }
 
-    private fun Driver.assertRelevantUniqueSQLiteNeverClaimsMany() {
+    private fun Driver.assertRelevantUniqueNeverClaimsMany(
+        dataSourceName: String,
+        ordersTable: String,
+        usersTable: String,
+        sentinel: String,
+    ) {
         expireNotifications()
-        val sentinel = "ERDMAID_E2E_SQLITE_RELEVANT_UNIQUE"
         copyThroughIde(sentinel)
         invokeExportThroughDatabasePopup(
-            dataSourceName = SQLITE_DRIVER_NAME,
-            selectedObjects = setOf(SQLITE_RELEVANT_ORDERS_TABLE, SQLITE_RELEVANT_USERS_TABLE),
-            rightClickName = SQLITE_RELEVANT_ORDERS_TABLE,
+            dataSourceName = dataSourceName,
+            selectedObjects = setOf(ordersTable, usersTable),
+            rightClickName = ordersTable,
         )
 
         waitFor(
-            message = "relevant SQLite UNIQUE reaches a bounded terminal erdMaid outcome",
+            message = "relevant UNIQUE for $dataSourceName reaches a bounded terminal erdMaid outcome",
             timeout = 2.minutes,
         ) {
             getNotifications().any { notification ->
@@ -1036,6 +1058,7 @@ class LiveIdeSmokeTest {
         }
 
         if (terminal.getContent().contains("mermaid-cardinality-unavailable")) {
+            println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=UNAVAILABLE")
             assertEquals(
                 sentinel,
                 clipboardText(),
@@ -1045,10 +1068,11 @@ class LiveIdeSmokeTest {
         }
 
         val document = waitForClipboardDocument(sentinel)
-        println("ERDMAID_E2E_DOCUMENT_BEGIN datasource=$SQLITE_DRIVER_NAME sentinel=$sentinel")
+        println("ERDMAID_E2E_DOCUMENT_BEGIN datasource=$dataSourceName sentinel=$sentinel")
         print(document)
         if (!document.endsWith("\n")) println()
-        println("ERDMAID_E2E_DOCUMENT_END datasource=$SQLITE_DRIVER_NAME sentinel=$sentinel")
+        println("ERDMAID_E2E_DOCUMENT_END datasource=$dataSourceName sentinel=$sentinel")
+        println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=ONE")
         val edge = document.lineSequence().single { line ->
             line.contains("physical:") && line.contains("||..o|")
         }
@@ -1717,6 +1741,23 @@ class LiveIdeSmokeTest {
             }
         }
 
+        fun createIndependentSingletonUniqueTable() {
+            keeper.createStatement().use { statement ->
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SINGLETON_UNIQUE_ORDERS_TABLE (
+                      ID BIGINT PRIMARY KEY,
+                      USER_ID BIGINT NOT NULL,
+                      NOTE VARCHAR(255),
+                      UNIQUE (USER_ID, NOTE),
+                      UNIQUE (USER_ID),
+                      FOREIGN KEY (USER_ID) REFERENCES $H2_USERS_TABLE(ID)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun dropCompositeNullableTable() {
             keeper.createStatement().use { statement ->
                 statement.execute("DROP TABLE $H2_COMPOSITE_OPTIONAL_TABLE")
@@ -1800,7 +1841,7 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v9"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v10"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"
@@ -1808,6 +1849,7 @@ class LiveIdeSmokeTest {
 
         const val H2_USERS_TABLE = "ERDMAID_H2_USERS"
         const val H2_ORDERS_TABLE = "ERDMAID_H2_ORDERS"
+        const val H2_SINGLETON_UNIQUE_ORDERS_TABLE = "ERDMAID_H2_UNIQUE_ORDERS"
         const val H2_FK_NAME = "FK_ERDMAID_H2_ORDERS_USERS"
         const val H2_ACCOUNT_TABLE = "ERDMAID_ACCOUNT"
         const val H2_PURCHASE_ORDER_TABLE = "ERDMAID_PURCHASE_ORDER"
