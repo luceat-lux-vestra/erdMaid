@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 ### Fixed
+- Allow foreign-key ERD export when an unrelated composite UNIQUE constraint cannot constrain the selected relation. Still refuse to guess when the constraint could affect its cardinality.
 - Preserve the stable release SemVer across nested Gradle verifier invocations so release validation cannot create a second timestamp-version distribution ZIP.
 - Add an explicit fail-closed recovery dispatch for an existing immutable release tag instead of blindly rerunning a historical workflow definition.
 
