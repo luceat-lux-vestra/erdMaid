@@ -115,12 +115,15 @@ data class UniqueKeyFact(
 }
 
 /**
- * An index flagged unique by the IDE whose global key semantics are *not* proven.
+ * A known column tuple that might be unique, without proof of global key semantics.
  *
- * It is not a UniqueKeyFact. An index on columns outside a relation's tuple cannot make that
- * tuple unique, while a possibly relevant index prevents a negative uniqueness claim.
- * Function-based or unresolvable indexes are not included: they keep unique-key metadata
- * unavailable because even their column coverage cannot be established.
+ * The host can obtain a tuple from a plain unique index, an uncorroborated grouped key,
+ * or a loose candidate-key marker. This is not a UniqueKeyFact. A tuple not contained in
+ * a relation's columns cannot make those columns unique. A potentially relevant tuple
+ * prevents a negative uniqueness claim.
+ *
+ * Function-based indexes and unresolvable metadata stay unavailable at table scope
+ * because their precise column coverage cannot be established.
  */
 data class UnverifiedUniqueIndexFact(
     val columns: FrozenList<ColumnId>,

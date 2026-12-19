@@ -1568,6 +1568,7 @@ class LiveIdeSmokeTest {
                       ID BIGINT PRIMARY KEY,
                       USER_ID BIGINT NOT NULL,
                       NOTE VARCHAR(255),
+                      CONSTRAINT UK_ERDMAID_H2_ORDERS_USER_NOTE UNIQUE (USER_ID, NOTE),
                       CONSTRAINT $H2_FK_NAME
                         FOREIGN KEY (USER_ID) REFERENCES $H2_USERS_TABLE(ID)
                     )
@@ -1798,7 +1799,7 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v8"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v9"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"

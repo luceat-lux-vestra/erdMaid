@@ -440,7 +440,7 @@ internal object JetBrainsDatabaseHost {
                 columns = columns,
                 columnIds = byName,
                 columnObjects = columnObjectsByName,
-                tableKeys = tableKeys,
+                tableKeys = indexEvidence.keysRequiringAuthorityCheck,
                 primaryKeys = primaryKeys,
                 indices = indexEvidence.indicesRequiringAuthorityCheck,
             )
@@ -471,13 +471,14 @@ internal object JetBrainsDatabaseHost {
 
     /**
      * DatabaseTools exposes grouped table keys, per-column CANDIDATE_KEY attributes, and indices.
-     * We claim alternate-key uniqueness only when the first two sources agree. A unique index alone
-     * is not a proven global key: it may be filtered or expression-specific. When an uncorroborated
-     * index has a complete ordinary column set, preserve that set as *unverified coverage*, so
-     * only a matching FK tuple remains ambiguous. Unresolvable or expression-based indexes still
-     * fail the table-level authority check because their coverage cannot be trusted.
+     * We claim alternate-key uniqueness only when the first two sources agree. A grouped key
+     * without all candidate markers is not proof, but a complete column tuple still bounds what
+     * it could make unique. Retain that tuple just like an uncorroborated ordinary unique index.
+     * Unresolvable keys or indexes, and expression-based indexes, remain subject to the
+     * table-level authority check because their coverage cannot be trusted.
      */
     internal data class UniqueIndexPartition(
+        val keysRequiringAuthorityCheck: List<DasTableKey>,
         val indicesRequiringAuthorityCheck: List<DasIndex>,
         val unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact>,
     )
@@ -488,12 +489,25 @@ internal object JetBrainsDatabaseHost {
         columnIds: Map<String, ColumnId>,
         candidateMarkedColumns: Set<String> = emptySet(),
     ): UniqueIndexPartition {
-        val groupedKeys = tableKeys.mapTo(linkedSetOf<Set<String>>()) {
-            it.columnsRef.names().toSet()
-        }
-        val coveredByGroupedKeys = groupedKeys.flatten().toSet()
-        val remaining = ArrayList<DasIndex>(indices.size)
+        val remainingKeys = ArrayList<DasTableKey>(tableKeys.size)
+        val authorityGroups = linkedSetOf<Set<String>>()
+        val coveredByGroupedKeys = linkedSetOf<String>()
         val candidates = linkedSetOf<UnverifiedUniqueIndexFact>()
+        for (key in tableKeys) {
+            val names = key.columnsRef.names().toList()
+            val columnSet = names.toSet()
+            coveredByGroupedKeys += columnSet
+            val complete = names.isNotEmpty() && columnSet.size == names.size && names.all(columnIds::containsKey)
+            if (!complete || key.isPrimary || names.all(candidateMarkedColumns::contains)) {
+                remainingKeys += key
+                if (complete) authorityGroups += columnSet
+            } else {
+                candidates += UnverifiedUniqueIndexFact(
+                    FrozenList.copyOf(names.map(columnIds::getValue))
+                )
+            }
+        }
+        val remaining = ArrayList<DasIndex>(indices.size)
         for (index in indices) {
             if (!index.isUnique) {
                 remaining += index
@@ -503,7 +517,7 @@ internal object JetBrainsDatabaseHost {
             // Invalid column references cannot be localized. Preserve the existing fail-closed
             // authority check for this index instead of discarding evidence.
             if (names.isEmpty() || names.any { it !in columnIds } || names.toSet().size != names.size ||
-                names.toSet() in groupedKeys || index.isFunctionBased
+                names.toSet() in authorityGroups || index.isFunctionBased
             ) {
                 remaining += index
                 continue
@@ -524,6 +538,7 @@ internal object JetBrainsDatabaseHost {
             }
         }
         return UniqueIndexPartition(
+            keysRequiringAuthorityCheck = Collections.unmodifiableList(remainingKeys),
             indicesRequiringAuthorityCheck = Collections.unmodifiableList(remaining),
             unverifiedUniqueIndexes = FrozenList.copyOf(candidates),
         )
@@ -742,7 +757,7 @@ internal object JetBrainsDatabaseHost {
         columns: Map<String, ColumnId>,
     ): List<ColumnId>? {
         val names = key.columnsRef.names().toList()
-        if (names.isEmpty()) return null
+        if (names.isEmpty() || names.toSet().size != names.size) return null
         val result = ArrayList<ColumnId>(names.size)
         for (name in names) {
             val id = columns[name] ?: return null
