@@ -184,7 +184,7 @@ object RelationConstraintCompiler {
         // Unique indexes without proven global-key semantics are not promoted to keys.
         // Only an index whose column set is contained in this FK tuple could establish
         // tuple uniqueness. An unrelated index cannot make this tuple unique.
-        if (table.unverifiedUniqueIndexes.any { index -> keyIsContained(index.columns, tuple) }) {
+        if (table.unverifiedUniqueCoverage.any { index -> keyIsContained(index.columns, tuple) }) {
             unavailable += "unique-index:unverified-index-may-cover-tuple"
         }
 

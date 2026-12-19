@@ -125,7 +125,7 @@ data class UniqueKeyFact(
  * Function-based indexes and unresolvable metadata stay unavailable at table scope
  * because their precise column coverage cannot be established.
  */
-data class UnverifiedUniqueIndexFact(
+data class UnverifiedUniqueCoverageFact(
     val columns: FrozenList<ColumnId>,
 ) {
     init {
@@ -206,8 +206,8 @@ data class TableSnapshot(
     /** Known(frozenListOf()) means the table is authoritatively known to have no foreign keys. */
     val foreignKeys: Evidence<FrozenList<ForeignKeyFact>>,
     /** Known index column sets that might (but do not yet prove) additional uniqueness. */
-    val unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact> =
-        FrozenList.copyOf(emptyList<UnverifiedUniqueIndexFact>()),
+    val unverifiedUniqueCoverage: FrozenList<UnverifiedUniqueCoverageFact> =
+        FrozenList.copyOf(emptyList<UnverifiedUniqueCoverageFact>()),
 ) {
     init {
         require(columns.all { it.id.table == id }) {
@@ -235,7 +235,7 @@ data class TableSnapshot(
                 "Unique key columns must resolve to columns in the same table snapshot"
             }
         }
-        require(unverifiedUniqueIndexes.all { index ->
+        require(unverifiedUniqueCoverage.all { index ->
             index.columns.all { it.table == id && it in knownColumns }
         }) {
             "Unverified unique indexes must resolve to columns in the same table snapshot"

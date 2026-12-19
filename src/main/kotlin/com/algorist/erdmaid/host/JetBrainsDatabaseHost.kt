@@ -19,7 +19,7 @@ import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.TableReferenceEvidence
 import com.algorist.erdmaid.core.TableSnapshot
 import com.algorist.erdmaid.core.UniqueKeyFact
-import com.algorist.erdmaid.core.UnverifiedUniqueIndexFact
+import com.algorist.erdmaid.core.UnverifiedUniqueCoverageFact
 import com.intellij.database.model.DasColumn
 import com.intellij.database.model.DasForeignKey
 import com.intellij.database.model.DasIndex
@@ -429,7 +429,7 @@ internal object JetBrainsDatabaseHost {
             val candidateMarkers = columns
                 .filter { column -> DasColumn.Attribute.CANDIDATE_KEY in table.getColumnAttrs(column) }
                 .mapTo(linkedSetOf()) { it.name }
-            val indexEvidence = partitionUnverifiedUniqueIndexes(
+            val uniqueEvidence = partitionUniqueEvidence(
                 indices = DasUtil.getIndices(table).toList(),
                 tableKeys = tableKeys,
                 columnIds = byName,
@@ -440,9 +440,9 @@ internal object JetBrainsDatabaseHost {
                 columns = columns,
                 columnIds = byName,
                 columnObjects = columnObjectsByName,
-                tableKeys = indexEvidence.keysRequiringAuthorityCheck,
+                tableKeys = uniqueEvidence.keysRequiringAuthorityCheck,
                 primaryKeys = primaryKeys,
-                indices = indexEvidence.indicesRequiringAuthorityCheck,
+                indices = uniqueEvidence.indicesRequiringAuthorityCheck,
             )
 
             ExportOutcome.Complete(
@@ -456,7 +456,7 @@ internal object JetBrainsDatabaseHost {
                         primaryKey = primaryKey,
                         uniqueKeys = uniqueKeys,
                         foreignKeys = Evidence.Known(FrozenList.copyOf(emptyList<ForeignKeyFact>())),
-                        unverifiedUniqueIndexes = indexEvidence.unverifiedUniqueIndexes,
+                        unverifiedUniqueCoverage = uniqueEvidence.unverifiedUniqueCoverage,
                     ),
                 )
             )
@@ -477,22 +477,22 @@ internal object JetBrainsDatabaseHost {
      * Unresolvable keys or indexes, and expression-based indexes, remain subject to the
      * table-level authority check because their coverage cannot be trusted.
      */
-    internal data class UniqueIndexPartition(
+    internal data class UniqueEvidencePartition(
         val keysRequiringAuthorityCheck: List<DasTableKey>,
         val indicesRequiringAuthorityCheck: List<DasIndex>,
-        val unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact>,
+        val unverifiedUniqueCoverage: FrozenList<UnverifiedUniqueCoverageFact>,
     )
 
-    internal fun partitionUnverifiedUniqueIndexes(
+    internal fun partitionUniqueEvidence(
         indices: List<DasIndex>,
         tableKeys: List<DasTableKey>,
         columnIds: Map<String, ColumnId>,
         candidateMarkedColumns: Set<String> = emptySet(),
-    ): UniqueIndexPartition {
+    ): UniqueEvidencePartition {
         val remainingKeys = ArrayList<DasTableKey>(tableKeys.size)
         val authorityGroups = linkedSetOf<Set<String>>()
         val coveredByGroupedKeys = linkedSetOf<String>()
-        val candidates = linkedSetOf<UnverifiedUniqueIndexFact>()
+        val candidates = linkedSetOf<UnverifiedUniqueCoverageFact>()
         for (key in tableKeys) {
             val names = key.columnsRef.names().toList()
             val columnSet = names.toSet()
@@ -502,7 +502,7 @@ internal object JetBrainsDatabaseHost {
                 remainingKeys += key
                 if (complete) authorityGroups += columnSet
             } else {
-                candidates += UnverifiedUniqueIndexFact(
+                candidates += UnverifiedUniqueCoverageFact(
                     FrozenList.copyOf(names.map(columnIds::getValue))
                 )
             }
@@ -522,7 +522,7 @@ internal object JetBrainsDatabaseHost {
                 remaining += index
                 continue
             }
-            candidates += UnverifiedUniqueIndexFact(
+            candidates += UnverifiedUniqueCoverageFact(
                 FrozenList.copyOf(names.map { columnIds.getValue(it) })
             )
         }
@@ -534,13 +534,13 @@ internal object JetBrainsDatabaseHost {
             if (name !in coveredByGroupedKeys) {
                 val id = columnIds[name]
                     ?: continue // A missing source column is still caught by the table snapshot.
-                candidates += UnverifiedUniqueIndexFact(FrozenList.of(id))
+                candidates += UnverifiedUniqueCoverageFact(FrozenList.of(id))
             }
         }
-        return UniqueIndexPartition(
+        return UniqueEvidencePartition(
             keysRequiringAuthorityCheck = Collections.unmodifiableList(remainingKeys),
             indicesRequiringAuthorityCheck = Collections.unmodifiableList(remaining),
-            unverifiedUniqueIndexes = FrozenList.copyOf(candidates),
+            unverifiedUniqueCoverage = FrozenList.copyOf(candidates),
         )
     }
     private fun captureUniqueKeys(

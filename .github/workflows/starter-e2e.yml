@@ -92,6 +92,12 @@ jobs:
             echo "::error::Packaged plugin version drift: expected $ORG_GRADLE_PROJECT_buildVersion, got $plugin_version"
             exit 1
           fi
+          fixture_source="src/integrationTest/kotlin/com/algorist/erdmaid/integration/LiveIdeSmokeTest.kt"
+          fixture_revision="$(sed -nE 's/^[[:space:]]*const val FIXTURE_REVISION = "([a-z0-9-]+)"$/\1/p' "$fixture_source")"
+          if [[ ! "$fixture_revision" =~ ^[a-z0-9]+(-[a-z0-9]+)+$ ]]; then
+            echo "::error::Expected one valid Starter fixture revision in the test source."
+            exit 1
+          fi
           {
             echo "tested_commit=$tested_commit"
             echo "plugin_artifact=$artifact"
@@ -99,7 +105,7 @@ jobs:
             echo "plugin_version=$plugin_version"
             echo "ide_release=2026.3"
             echo "ide_products=IDEA_ULTIMATE,DATAGRIP"
-            echo "fixture_revision=idea-datagrip-263-h2-sqlite-v8"
+            echo "fixture_revision=$fixture_revision"
           } | tee starter-e2e-artifact-manifest.txt
 
       - name: Run IDEA + DataGrip 2026.3 Database export E2E
@@ -108,7 +114,7 @@ jobs:
           set -o pipefail
           ./gradlew integrationTest --stacktrace 2>&1 | tee starter-e2e.log
 
-      - name: Verify Starter used the recorded plugin artifact
+      - name: Verify Starter used the recorded plugin artifact and fixture
         shell: bash
         run: |
           set -euo pipefail
@@ -121,7 +127,22 @@ jobs:
             echo "expected=$expected actual=$actual"
             exit 1
           fi
+          version="$(awk -F= '/^plugin_version=/{print $2}' starter-e2e-artifact-manifest.txt)"
+          fixture_revision="$(awk -F= '/^fixture_revision=/{print $2}' starter-e2e-artifact-manifest.txt)"
+          expected_marker="ERDMAID_E2E_PLUGIN id=com.algorist.erdmaid version=$version fixture_revision=$fixture_revision"
+          if ! awk -v marker="$expected_marker" '
+            /ERDMAID_E2E_PLUGIN/ {
+              sub(/^[[:space:]]+/, "")
+              if ($0 == marker) matches++
+              else invalid++
+            }
+            END { exit !(matches == 2 && invalid == 0) }
+          ' starter-e2e.log; then
+            echo "::error::Both Starter hosts must report the recorded plugin version and fixture revision."
+            exit 1
+          fi
           echo "verified_plugin_sha256=$actual"
+          echo "verified_fixture_revision=$fixture_revision"
 
       - name: Upload Starter E2E artifact identity
         if: ${{ always() }}

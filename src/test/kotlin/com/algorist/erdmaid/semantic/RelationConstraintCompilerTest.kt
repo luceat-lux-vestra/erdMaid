@@ -18,7 +18,7 @@ import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.TableReferenceEvidence
 import com.algorist.erdmaid.core.TableSnapshot
 import com.algorist.erdmaid.core.UniqueKeyFact
-import com.algorist.erdmaid.core.UnverifiedUniqueIndexFact
+import com.algorist.erdmaid.core.UnverifiedUniqueCoverageFact
 import com.algorist.erdmaid.core.frozenListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -212,7 +212,7 @@ class RelationConstraintCompilerTest {
                 primaryKey = primaryKey(child, "id"),
                 // The adapter knows the index exists, but cannot prove it is an
                 // unfiltered global unique constraint.
-                unverifiedUniqueIndexes = frozenListOf(unverifiedIndex(child, "email")),
+                unverifiedUniqueCoverage = frozenListOf(unverifiedIndex(child, "email")),
                 foreignKeys = known(frozenListOf(relation)),
             ),
             table(parent, columns = nonNullColumns("id"), primaryKey = primaryKey(parent, "id")),
@@ -233,7 +233,7 @@ class RelationConstraintCompilerTest {
                 child,
                 columns = nonNullColumns("id", "parent_id"),
                 primaryKey = primaryKey(child, "id"),
-                unverifiedUniqueIndexes = frozenListOf(unverifiedIndex(child, "parent_id")),
+                unverifiedUniqueCoverage = frozenListOf(unverifiedIndex(child, "parent_id")),
                 foreignKeys = known(frozenListOf(relation)),
             ),
             table(parent, columns = nonNullColumns("id"), primaryKey = primaryKey(parent, "id")),
@@ -257,7 +257,7 @@ class RelationConstraintCompilerTest {
             table(
                 child,
                 columns = nonNullColumns("tenant_id", "email"),
-                unverifiedUniqueIndexes = frozenListOf(unverifiedIndex(child, "tenant_id", "email")),
+                unverifiedUniqueCoverage = frozenListOf(unverifiedIndex(child, "tenant_id", "email")),
                 foreignKeys = known(frozenListOf(fk)),
             ),
             table(parent, columns = nonNullColumns("tenant_id"), primaryKey = primaryKey(parent, "tenant_id")),
@@ -279,7 +279,7 @@ class RelationConstraintCompilerTest {
                 child,
                 columns = nonNullColumns("parent_id"),
                 primaryKey = primaryKey(child, "parent_id"),
-                unverifiedUniqueIndexes = frozenListOf(unverifiedIndex(child, "parent_id")),
+                unverifiedUniqueCoverage = frozenListOf(unverifiedIndex(child, "parent_id")),
                 foreignKeys = known(frozenListOf(fk)),
             ),
             table(parent, columns = nonNullColumns("id"), primaryKey = primaryKey(parent, "id")),
@@ -482,7 +482,7 @@ class RelationConstraintCompilerTest {
         primaryKey: OptionalValue<PrimaryKeyFact> = OptionalValue.Absent,
         uniqueKeys: Evidence<FrozenList<UniqueKeyFact>> = known(frozenListOf()),
         foreignKeys: Evidence<FrozenList<ForeignKeyFact>> = known(frozenListOf()),
-        unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact> = frozenListOf(),
+        unverifiedUniqueCoverage: FrozenList<UnverifiedUniqueCoverageFact> = frozenListOf(),
     ): TableSnapshot = TableSnapshot(
         id = id,
         comment = OptionalValue.Absent,
@@ -500,7 +500,7 @@ class RelationConstraintCompilerTest {
         primaryKey = primaryKey,
         uniqueKeys = uniqueKeys,
         foreignKeys = foreignKeys,
-        unverifiedUniqueIndexes = unverifiedUniqueIndexes,
+        unverifiedUniqueCoverage = unverifiedUniqueCoverage,
     )
 
     private fun primaryKey(table: TableId, vararg columns: String): OptionalValue<PrimaryKeyFact> =
@@ -511,8 +511,8 @@ class RelationConstraintCompilerTest {
             )
         )
 
-    private fun unverifiedIndex(table: TableId, vararg columns: String): UnverifiedUniqueIndexFact =
-        UnverifiedUniqueIndexFact(
+    private fun unverifiedIndex(table: TableId, vararg columns: String): UnverifiedUniqueCoverageFact =
+        UnverifiedUniqueCoverageFact(
             FrozenList.copyOf(columns.map { ColumnId(table, it) })
         )
 

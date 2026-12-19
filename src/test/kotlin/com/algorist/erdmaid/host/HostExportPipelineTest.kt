@@ -18,7 +18,7 @@ import com.algorist.erdmaid.core.SchemaSnapshot
 import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.TableReferenceEvidence
 import com.algorist.erdmaid.core.TableSnapshot
-import com.algorist.erdmaid.core.UnverifiedUniqueIndexFact
+import com.algorist.erdmaid.core.UnverifiedUniqueCoverageFact
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -98,8 +98,8 @@ class HostExportPipelineTest {
         val email = column(orders.id, "email", 2)
         val withUnrelatedIndex = orders.copy(
             columns = FrozenList.copyOf(orders.columns.toList() + email),
-            unverifiedUniqueIndexes = FrozenList.of(
-                UnverifiedUniqueIndexFact(FrozenList.of(email.id))
+            unverifiedUniqueCoverage = FrozenList.of(
+                UnverifiedUniqueCoverageFact(FrozenList.of(email.id))
             ),
         )
         val snapshot = original.copy(
@@ -143,8 +143,8 @@ class HostExportPipelineTest {
         val original = relationSnapshot(RelationProvenance.PHYSICAL)
         val orders = original.tables.single { it.id.name == "orders" }
         val withRelevantIndex = orders.copy(
-            unverifiedUniqueIndexes = FrozenList.of(
-                UnverifiedUniqueIndexFact(FrozenList.of(ColumnId(orders.id, "user_id")))
+            unverifiedUniqueCoverage = FrozenList.of(
+                UnverifiedUniqueCoverageFact(FrozenList.of(ColumnId(orders.id, "user_id")))
             ),
         )
         val snapshot = original.copy(
