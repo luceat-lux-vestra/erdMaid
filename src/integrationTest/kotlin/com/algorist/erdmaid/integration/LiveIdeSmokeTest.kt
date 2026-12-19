@@ -109,8 +109,9 @@ private fun Driver.clipboardText(): String? =
 /**
  * Real-process release acceptance slice.
  *
- * The fixture deliberately includes an unrelated UNIQUE index on ERDMAID_ORDERS.NOTE. A successful export
- * therefore proves the #238 fix through the actual Database Tools metadata path while the visible
+ * The fixtures include an unrelated UNIQUE index on NOTE (#238) and an H2 grouped UNIQUE on
+ * (USER_ID, NOTE) that does not make the USER_ID FK unique (#289). Successful export exercises
+ * the actual Database Tools metadata path while the visible
  * SQL identifiers and popup gesture simultaneously cover the #234 readability and #237 eligibility
  * regressions. Unit tests still own exhaustive semantic truth tables; this test owns the real IDE
  * process, Database tool-window selection, popup action and IDE clipboard boundary.
@@ -1474,7 +1475,7 @@ class LiveIdeSmokeTest {
         )
         assertTrue(
             " ||..o{ " in document,
-            "unrelated UNIQUE(NOTE) must not collapse the USER_ID FK to one-to-one for $dataSourceName",
+            "unrelated unique evidence must not collapse the USER_ID FK to one-to-one for $dataSourceName",
         )
         assertFalse(
             Regex("""\bc_[A-Za-z0-9_]""").containsMatchIn(document),

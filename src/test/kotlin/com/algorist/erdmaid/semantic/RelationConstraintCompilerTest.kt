@@ -242,7 +242,7 @@ class RelationConstraintCompilerTest {
         assertEquals(
             unavailableTupleUniqueness(
                 context = "child",
-                detail = "unique-index:unverified-index-may-cover-tuple",
+                detail = "unique-coverage:unverified-candidate-may-cover-tuple",
             ),
             only(RelationConstraintCompiler.compile(snapshot)).constraints.childUniqueness,
         )
