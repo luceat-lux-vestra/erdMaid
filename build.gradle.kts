@@ -174,6 +174,21 @@ configurations.named("intellijPluginVerifier") {
     isTransitive = false
 }
 
+val starterRuntimeArtifacts = configurations.named("integrationTestRuntimeClasspath").map {
+    it.incoming.files
+}
+
+tasks.register("resolveStarterRuntimeClasspath") {
+    group = "verification"
+    description = "Strictly resolve the Starter runtime graph and artifacts without launching an IDE."
+    inputs.files(starterRuntimeArtifacts).withPropertyName("starterRuntimeClasspath")
+    doLast {
+        val artifactCount = inputs.files.files.size
+        check(artifactCount > 0) { "Starter runtime classpath has no resolved artifacts" }
+        logger.lifecycle("Resolved Starter runtime: ${artifactCount} files")
+    }
+}
+
 val verifyStarterSecurityGraph = tasks.register("verifyStarterSecurityGraph") {
     group = "verification"
     description = "Fail if the executable Starter/E2E runtime resolves security-stale tooling dependencies."
