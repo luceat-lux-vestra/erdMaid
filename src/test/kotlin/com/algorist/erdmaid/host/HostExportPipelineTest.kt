@@ -48,7 +48,7 @@ class HostExportPipelineTest {
         assertEquals(1, calls)
         assertEquals(
             """erDiagram
-    e_v6F726967696E2D31_n_n_v6F7264657273["orders"] {
+    e_orders["orders"] {
         INT id
     }
 """,
@@ -77,15 +77,15 @@ class HostExportPipelineTest {
         assertEquals(1, calls)
         assertEquals(
             """erDiagram
-    e_v6F726967696E2D31_n_n_v6F7264657273["orders"] {
+    e_orders["orders"] {
         INT id PK
         INT user_id
     }
-    e_v6F726967696E2D31_n_n_v7573657273["users"] {
+    e_users["users"] {
         INT id PK
     }
-    %% FK: physical e_v6F726967696E2D31_n_n_v6F7264657273.user_id -> e_v6F726967696E2D31_n_n_v7573657273.id
-    e_v6F726967696E2D31_n_n_v7573657273 ||..o{ e_v6F726967696E2D31_n_n_v6F7264657273 : "physical:fk_orders_users"
+    %% FK: physical e_orders.user_id -> e_users.id
+    e_users ||..o{ e_orders : "physical:fk_orders_users"
 """,
             published,
         )
@@ -123,16 +123,16 @@ class HostExportPipelineTest {
         assertEquals(1, writes)
         assertEquals(
             """erDiagram
-    e_v6F726967696E2D31_n_n_v6F7264657273["orders"] {
+    e_orders["orders"] {
         INT id PK
         INT user_id
         INT email
     }
-    e_v6F726967696E2D31_n_n_v7573657273["users"] {
+    e_users["users"] {
         INT id PK
     }
-    %% FK: physical e_v6F726967696E2D31_n_n_v6F7264657273.user_id -> e_v6F726967696E2D31_n_n_v7573657273.id
-    e_v6F726967696E2D31_n_n_v7573657273 ||..o{ e_v6F726967696E2D31_n_n_v6F7264657273 : "physical:fk_orders_users"
+    %% FK: physical e_orders.user_id -> e_users.id
+    e_users ||..o{ e_orders : "physical:fk_orders_users"
 """,
             document,
         )
@@ -195,10 +195,10 @@ class HostExportPipelineTest {
         assertEquals(1, calls)
         assertEquals(
             """erDiagram
-    e_v6F726967696E2D31_n_v61726368697665_v6F7264657273["archive.orders"] {
+    e_archive_orders["archive.orders"] {
         INT id
     }
-    e_v6F726967696E2D31_n_v73616C6573_v6F7264657273["sales.orders"] {
+    e_sales_orders["sales.orders"] {
         INT id
     }
 """,

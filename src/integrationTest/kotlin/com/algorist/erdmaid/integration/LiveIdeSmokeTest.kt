@@ -1189,6 +1189,10 @@ class LiveIdeSmokeTest {
                     .toList(),
                 "$sentinel: each selected table must be published exactly once and no other table may be included",
             )
+            selection.forEach { table ->
+                assertEquals("e_PUBLIC_$table", entityIdForLabel(document, table),
+                    "$sentinel: ordinary identifiers should use readable schema/table tokens")
+            }
             val physicalEdges = document.lineSequence().map(String::trimStart)
                 .filter { " : \"physical:" in it }.toList()
             assertEquals(
@@ -1936,7 +1940,7 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v12"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v13"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"

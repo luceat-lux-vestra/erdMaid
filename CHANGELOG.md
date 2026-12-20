@@ -3,6 +3,9 @@
 # erdMaid Changelog
 
 ## [Unreleased]
+### Changed
+- Use short, readable Mermaid entity IDs within each export. Display names and exact foreign-key mappings are unchanged.
+
 ### Fixed
 - Allow foreign-key ERD export when an unrelated composite UNIQUE constraint cannot constrain the selected relation. Still refuse to guess when the constraint could affect its cardinality.
 - Preserve the stable release SemVer across nested Gradle verifier invocations so release validation cannot create a second timestamp-version distribution ZIP.

@@ -63,9 +63,10 @@ object MermaidTokenCompiler {
         val idOwners = LinkedHashMap<String, TableId>(graph.tables.size)
         val aliasOwners = LinkedHashMap<String, TableId>(graph.tables.size)
 
+        val entityIds = allocateEntityIds(graph, checkpoint)
         for (table in graph.tables) {
             checkpoint.check()
-            val token = entityToken(table)
+            val token = entityToken(table, entityIds.getValue(table.snapshot.id))
             val priorIdOwner = idOwners.putIfAbsent(token.id, token.tableId)
             if (priorIdOwner != null && priorIdOwner != token.tableId) {
                 return degraded(
@@ -129,9 +130,12 @@ object MermaidTokenCompiler {
         )
     }
 
-    internal fun entityToken(table: ErdGraphTable): MermaidEntityToken = MermaidEntityToken(
+    internal fun entityToken(
+        table: ErdGraphTable,
+        id: String = "e_" + entityStem(table.snapshot.id),
+    ): MermaidEntityToken = MermaidEntityToken(
         tableId = table.snapshot.id,
-        id = canonicalEntityId(table.snapshot.id),
+        id = id,
         alias = displayAlias(table),
     )
 
@@ -188,34 +192,76 @@ object MermaidTokenCompiler {
         }
     }
 
-    private fun canonicalEntityId(id: TableId): String = buildString {
-        append("e_")
-        appendIdComponent(id.origin.value)
-        append('_')
-        appendNullableIdComponent(id.catalog)
-        append('_')
-        appendNullableIdComponent(id.schema)
-        append('_')
-        appendIdComponent(id.name)
+    /**
+     * ER IDs are local to one document. The semantic graph already guarantees one origin
+     * and exact canonical table order, so rendered tokens need neither an origin nor
+     * the full canonical identity encoded in every endpoint.
+     */
+    private fun allocateEntityIds(graph: ErdGraph, checkpoint: WorkCheckpoint): Map<TableId, String> {
+        val names = LinkedHashMap<TableId, String>(graph.tables.size)
+        val firstCatalogByStem = HashMap<String, String?>()
+        val stemsWithDifferentCatalogs = HashSet<String>()
+        for (table in graph.tables) {
+            checkpoint.check()
+            val id = table.snapshot.id
+            val stem = entityStem(id)
+            names[id] = stem
+            if (firstCatalogByStem.containsKey(stem)) {
+                if (firstCatalogByStem[stem] != id.catalog) stemsWithDifferentCatalogs += stem
+            } else {
+                firstCatalogByStem[stem] = id.catalog
+            }
+        }
+
+        // A catalog can disambiguate duplicate schema/table stems. The second count also
+        // catches a catalog-qualified stem shadowing a different ordinary schema/table.
+        val finalCounts = HashMap<String, Int>()
+        for (entry in names.entries) {
+            checkpoint.check()
+            val stem = entry.value
+            val catalog = entry.key.catalog
+            if (stem in stemsWithDifferentCatalogs && catalog != null) {
+                entry.setValue(identifierPart(catalog, "catalog") + "_" + stem)
+            }
+            finalCounts[entry.value] = (finalCounts[entry.value] ?: 0) + 1
+        }
+
+        val nextSuffix = HashMap<String, Int>()
+        for (entry in names.entries) {
+            checkpoint.check()
+            val stem = entry.value
+            if (finalCounts.getValue(stem) == 1) {
+                entry.setValue("e_$stem")
+            } else {
+                val suffix = (nextSuffix[stem] ?: 0) + 1
+                nextSuffix[stem] = suffix
+                // The ordinary prefix is followed by an ASCII letter or digit. The
+                // e__ namespace is therefore disjoint, and the last _ binds the ordinal.
+                entry.setValue("e__${stem}_$suffix")
+            }
+        }
+        return names
     }
 
-    private fun StringBuilder.appendNullableIdComponent(value: String?) {
-        if (value == null) {
-            append('n')
-        } else {
-            appendIdComponent(value)
-        }
+    private fun entityStem(id: TableId): String {
+        val name = identifierPart(id.name, "table")
+        val schema = id.schema ?: return name
+        return identifierPart(schema, "schema") + "_" + name
     }
 
-    private fun StringBuilder.appendIdComponent(value: String) {
-        append('v')
-        val bytes = value.toByteArray(Charsets.UTF_8)
-        for (byte in bytes) {
-            val unsigned = byte.toInt() and 0xff
-            append(HEX[unsigned ushr 4])
-            append(HEX[unsigned and 0x0f])
+    private fun identifierPart(raw: String, fallback: String): String = buildString {
+        var pendingSeparator = false
+        for (ch in raw) {
+            if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9') {
+                if (pendingSeparator && isNotEmpty()) append('_')
+                append(ch)
+                pendingSeparator = false
+                if (length >= MAX_ID_COMPONENT_LENGTH) break
+            } else {
+                pendingSeparator = true
+            }
         }
-    }
+    }.take(MAX_ID_COMPONENT_LENGTH).trimEnd('_').ifEmpty { fallback }
 
     private fun displayAlias(table: ErdGraphTable): String {
         val id = table.snapshot.id
@@ -268,6 +314,7 @@ object MermaidTokenCompiler {
     private fun degraded(code: String, detail: String? = null): ExportOutcome.Degraded =
         ExportOutcome.Degraded(CoreDiagnostics.of(CoreDiagnostic(code, detail)))
 
+    private const val MAX_ID_COMPONENT_LENGTH = 40
     private val HEX = "0123456789ABCDEF".toCharArray()
     private const val NULL_SLOT = "~null~"
     private val UNSAFE_ALIAS_ASCII = setOf(
