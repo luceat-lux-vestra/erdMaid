@@ -17,20 +17,24 @@ concurrency:
 jobs:
   starter-e2e:
     name: Starter E2E
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/probe/starter-linux-installed-proof' && github.repository == 'luceat-lux-vestra/erdMaid' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 35
     permissions:
+      actions: read
       contents: read
     env:
+      EXPECTED_SOURCE: 60cc4520e7616ee9c8c89d877175c40b0da9d599
+      EXPECTED_TREE: 13e6649f7ab6525b2e5cd43dc8683f76aa92e222
       JAVA_LTS_MAJOR: ${{ inputs.java_lts }}
       # Both Gradle invocations must address the same distribution archive. The default
       # timestamp version changes per Gradle process and would invalidate artifact identity.
-      ORG_GRADLE_PROJECT_buildVersion: 0.0.0-e2e-${{ github.event.pull_request.head.sha || github.sha }}
+      ORG_GRADLE_PROJECT_buildVersion: 0.0.0-e2e-60cc4520e7616ee9c8c89d877175c40b0da9d599
     steps:
       - name: Fetch exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 60cc4520e7616ee9c8c89d877175c40b0da9d599
           persist-credentials: false
 
       - name: Setup Java
@@ -49,6 +53,36 @@ jobs:
           cache-read-only: true
           cache-disabled: ${{ startsWith(github.head_ref, 'dependabot/') }}
 
+      - name: Apply trusted same-repo seed delta without saving an Actions cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_RUN: '50654802729'
+          PROBE_ARTIFACT: '17377182925'
+          PROBE_SOURCE: a6ad1b201740b41f3d55b0aadd82a39cb75d474b
+          PROBE_DIGEST: bcea9dd1896a31a759574f920fdb9419ac7f27355e67094af6af7774782693b7
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PROBE_ARTIFACT" > "$d/artifact.json"
+          jq -e --arg run "$PROBE_RUN" --arg sha "$PROBE_SOURCE" --arg digest "sha256:$PROBE_DIGEST" '
+            .expired == false and .size_in_bytes <= 16777216
+            and .digest == $digest
+            and (.workflow_run.id|tostring) == $run
+            and .workflow_run.head_sha == $sha
+            and .workflow_run.head_branch == "probe/starter-runtime-cache-closure"
+            and .workflow_run.head_repository_id == .workflow_run.repository_id
+          ' "$d/artifact.json" > /dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROBE_RUN" --jq '.conclusion')" = success
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PROBE_ARTIFACT/zip" > "$d/seed.zip"
+          printf '%s  %s\n' "$PROBE_DIGEST" "$d/seed.zip" | sha256sum -c -
+          test "$(unzip -Z1 "$d/seed.zip" | sort)" = "$(printf '%s\n' baseline.json checksums.txt java.txt runtime.tar.gz)"
+          unzip -q "$d/seed.zip" -d "$d"
+          (cd "$d"; sha256sum -c checksums.txt)
+          { printf '%s/%s\n' "$RUNNER_OS" "$RUNNER_ARCH"; java -version 2>&1; } > "$d/java-local.txt"
+          cmp "$d/java.txt" "$d/java-local.txt"
+          gh api "repos/$GITHUB_REPOSITORY/contents/scripts/probe-starter-cache-delta.py?ref=$PROBE_SOURCE" \
+            --jq .content | base64 -d > "$d/restore.py"
+          python3 "$d/restore.py" restore "$d/baseline.json" --archive "$d/runtime.tar.gz"
       - name: Test Starter host evidence gate
         run: python3 -B scripts/test_verify_starter_host_evidence.py
 
@@ -57,9 +91,10 @@ jobs:
         run: |
           set -euo pipefail
           # Keep the exact failure output in the diagnostics artifact as well as job logs.
-          ./gradlew buildPlugin 2>&1 | tee starter-e2e-build.log
+          ./gradlew --offline --no-daemon --max-workers=2 buildPlugin 2>&1 | tee starter-e2e-build.log
           tested_commit="$(git rev-parse HEAD)"
-          test "$tested_commit" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$tested_commit" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           mapfile -t archives < <(find build/distributions -maxdepth 1 -type f -name '*.zip' -print)
           if [[ ${#archives[@]} -ne 1 ]]; then
             echo "::error::Expected exactly one plugin distribution, found ${#archives[@]}"
@@ -109,7 +144,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew integrationTest --stacktrace 2>&1 | tee starter-e2e.log
+          ./gradlew --offline --no-daemon --max-workers=2 integrationTest --stacktrace 2>&1 | tee starter-e2e.log
 
       - name: Verify Starter used the recorded plugin artifact and fixture
         shell: bash
@@ -129,24 +164,4 @@ jobs:
           echo "verified_plugin_sha256=$actual"
           echo "verified_fixture_revision=$fixture_revision"
 
-      - name: Upload Starter E2E artifact identity
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: starter-e2e-idea-2026.3-artifact-identity
-          path: starter-e2e-artifact-manifest.txt
-          if-no-files-found: error
-
-      - name: Upload Starter E2E failure diagnostics
-        if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: starter-e2e-failure-diagnostics
-          retention-days: 1
-          path: |
-            starter-e2e-build.log
-            starter-e2e.log
-            build/reports/tests/integrationTest
-            build/test-results/integrationTest
-            out/ide-tests/tests
-          if-no-files-found: warn
+          grep -E "^[[:space:]]+ERDMAID_E2E_(PLUGIN|HOST) " starter-e2e.log

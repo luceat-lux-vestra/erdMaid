@@ -17,6 +17,9 @@ jobs:
 
   evidence:
     name: Starter E2E
+    permissions:
+      contents: read
+      actions: read
     needs: java-lts
     uses: $/.github/workflows/starter-e2e.yml
     with:
