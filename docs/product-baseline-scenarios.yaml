@@ -406,7 +406,29 @@ scenarios:
         - canonical metadata preserves authoritative raw identity
         - renderer escaping is context-specific and idempotent
         - hostile text cannot create a second Mermaid statement or line
-        - if sanitization creates a rendered collision, generation fails before clipboard publication rather than merging distinct metadata
+        - if final IDs or display labels collide after safe ID allocation, generation fails before clipboard publication rather than merging distinct metadata
+
+  - id: document-scoped-readable-entity-ids
+    purpose: Prevent shortened Mermaid IDs from conflating distinct canonical entities or their edges.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: sales, name: " A "}
+        - {kind: table, schema: sales, name: A}
+        - {kind: table, schema: sales, name: 배송}
+        - {kind: table, catalog: c1, schema: sales, name: orders}
+        - {kind: table, catalog: c2, schema: sales, name: orders}
+    facts:
+      semantic_identity: canonical_exact
+      candidate_id_stems_may_collide: true
+      relationships_bind_by_canonical_table_identity: true
+    obligations:
+      outcome: complete
+      assertions:
+        - final entity IDs are unique and stable for the same canonical selection
+        - exact display names and each relationship endpoint are preserved
+        - rendered IDs can use readable ASCII stems without claiming to transliterate Unicode labels
+        - an unresolved final ID or display alias collision must prevent publication
 
   - id: mixed-table-and-view-selection
     purpose: Prevent silent partial export of user intent.

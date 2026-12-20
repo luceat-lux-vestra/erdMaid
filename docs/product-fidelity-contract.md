@@ -98,14 +98,14 @@ For the same authoritative snapshot plus the same options, output must be byte-i
 - Relation ordering is canonical from exact endpoints, provenance, ordered mappings, and stable relation identity/name where available.
 - Identifier comparison is locale-independent and exact; canonical identity is not case-folded or whitespace-normalized.
 - Display qualification is separate from canonical identity.
-- Rendered-name collisions fail closed before publication.
+- Collisions in final emitted entity IDs or display labels fail closed before publication. Distinct canonical objects must never be merged or renamed to make a diagram appear complete.
 - Duplicate canonical objects are normalized only when authoritative identity proves equivalence.
 
 ## Mermaid presentation boundary
 
 Mermaid syntax is presentation, not database truth.
 
-- Canonical metadata is never rewritten to create a database fact. Mermaid entity IDs are scoped to one export and use readable schema/table text where available. Catalog qualification or deterministic suffixes disambiguate rendered collisions; the display alias and canonical FK endpoints remain separate.
+- Canonical metadata is never rewritten to create a database fact.
 - Human readability is a product requirement: render the original column/type name in Mermaid attributes wherever the pinned grammar can express it. A safe one-line value requiring delimiters uses backtick quoting; only grammar-unsafe values require injective reserved-namespace encoding. Canonical database identity remains untouched.
 - Context-specific escaping/encoding is deterministic and injective for the maintained contexts.
 - Hostile database-controlled text must not create extra Mermaid statements, comments, entities, attributes, or relations.

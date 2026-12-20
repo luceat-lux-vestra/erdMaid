@@ -140,7 +140,8 @@ Requirements:
 - context-specific escaping/encoding is centralized and deterministic;
 - hostile database-controlled text cannot escape its entity, attribute, quoted comment, line
   comment, or relation-label context;
-- distinct canonical labels that normalize to the same rendered Mermaid label fail closed;
+- document-scoped entity IDs use readable ASCII schema/table stems where possible. Under [product-policy authority #33](https://github.com/luceat-lux-vestra/erdMaid/issues/33), candidate ID stems may be disambiguated with catalog qualification or a deterministic reserved suffix; that never changes the original display alias or canonical FK endpoints;
+- a collision in a final emitted ID or alias fails closed; ID allocation never resolves a display-label collision;
 - type formatting consumes explicit snapshot facts and never probes platform getters;
 - full output is deterministic;
 - an unknown semantic cardinality never becomes the legacy default `||--o{`.

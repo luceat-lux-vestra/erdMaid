@@ -77,6 +77,8 @@ class BaselineScenarioEvidenceTest {
             "src/test/kotlin/com/algorist/erdmaid/semantic/RelationMultiplicityCompilerTest.kt"
         private const val RENDERER =
             "src/test/kotlin/com/algorist/erdmaid/renderer/MermaidDocumentSerializerTest.kt"
+        private const val TOKEN =
+            "src/test/kotlin/com/algorist/erdmaid/renderer/MermaidTokenCompilerTest.kt"
         private const val ATTRIBUTE =
             "src/test/kotlin/com/algorist/erdmaid/renderer/MermaidAttributeCompilerTest.kt"
         private const val GRAMMAR =
@@ -178,6 +180,13 @@ class BaselineScenarioEvidenceTest {
                 test(RENDERER, "fun `hostile table column relation and FK annotation text cannot inject syntax`"),
                 test(ATTRIBUTE, "fun `hostile column name and comment cannot create Mermaid structure while Unicode stays readable`"),
                 test(GRAMMAR, "fun `hostile encoded metadata fixture is exact serializer output`"),
+            ),
+            "document-scoped-readable-entity-ids" to listOf(
+                test(TOKEN, "fun `readable ids use catalog only to separate repeated schema and table`"),
+                test(TOKEN, "fun `normalized slugs and catalog shadowing get stable nonconflicting suffixes`"),
+                test(TOKEN, "fun `each normalized collision retains its own canonical relationship endpoint`"),
+                test(TOKEN, "fun `rendered alias collision fails closed instead of inventing a suffix`"),
+                test(LIVE_IDE, "ERDMAID_E2E_H2_SHOP_ALL_FOUR"),
             ),
             "mixed-table-and-view-selection" to listOf(
                 test(SELECTION, "fun `mixed table and unsupported selection fails closed`"),
