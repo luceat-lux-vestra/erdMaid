@@ -304,12 +304,22 @@ class DatabaseMetadataEvidenceTest {
         )
         assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
         assertTrue(partition.unverifiedUniqueCoverage.any { it.columns.toList() == listOf(ids.getValue("parent_id")) })
-        // A matching index is not itself a declaration.
-        val indexOnly = JetBrainsDatabaseHost.partitionUniqueEvidence(
-            listOf(compositeIndex), emptyList(), ids, h2KeyIndexTuples = tuples,
+    }
+
+    @Test
+    fun `H2 singleton unique index without a declaration remains unverified`() {
+        val id = ColumnId(tableId, "parent_id")
+        val ids = mapOf("parent_id" to id)
+        val indices = listOf(index(unique = true, functionBased = false, "parent_id"))
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, indices, ids)
+        assertEquals(setOf(setOf("parent_id")), tuples)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices, emptyList(), ids, h2KeyIndexTuples = tuples,
         )
-        assertTrue(indexOnly.keysRequiringAuthorityCheck.isEmpty())
-        assertEquals(1, indexOnly.unverifiedUniqueCoverage.size)
+
+        assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
+        assertEquals(listOf(id), partition.unverifiedUniqueCoverage.single().columns.toList())
     }
 
     @Test

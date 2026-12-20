@@ -155,6 +155,8 @@ Maintained binary inventory evidence establishes that virtual/external DatabaseT
 
 [`docs/product-baseline-scenarios.yaml`](product-baseline-scenarios.yaml) is the architecture-neutral falsification set for this contract. Implementations and evidence changes must evaluate each applicable scenario's explicit obligations rather than infer a uniform production data schema from the YAML.
 
+The H2 corroboration rule is a refinement under [product-policy authority #33](https://github.com/luceat-lux-vestra/erdMaid/issues/33), exercised by the exact-tuple and index-only controls in the baseline scenarios. A column membership marker does not identify a separate singleton constraint: a marked column already accounted for by a grouped key does not create another key tuple. Independently reported singleton key or index evidence is evaluated separately.
+
 A maintained architecture that cannot represent an applicable scenario is incomplete even if happy-path tests are green.
 
 ## Change control

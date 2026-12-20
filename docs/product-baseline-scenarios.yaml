@@ -74,6 +74,58 @@ scenarios:
         - no fabricated 1-to-many relationship is published
         - the existing clipboard content remains unchanged
 
+  - id: h2-declared-unique-key-with-matching-index
+    purpose: Distinguish a declared singleton UNIQUE key from membership in a grouped H2 UNIQUE key.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      non_null_columns:
+        orders: [id, user_id]
+        users: [id]
+      primary_keys:
+        orders: [id]
+        users: [id]
+      declared_unique_key_tuples:
+        orders: [[user_id, note], [user_id]]
+      matching_ordinary_unique_index_tuples:
+        orders: [[user_id, note], [user_id]]
+      candidate_column_markers_present: false
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      outcome: complete
+      assertions:
+        - the declared singleton key and its exact ordinary unique index prove a child maximum of ONE
+        - the popup export publishes exactly one complete diagram
+        - the composite-only counterpart continues to export MANY for the singleton FK
+
+  - id: h2-unique-index-without-declared-key
+    purpose: Reject H2 index-only metadata as proof of a declared key and preserve a safe refusal for an affected FK.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      declared_unique_key_tuples:
+        orders: []
+      unverified_unique_index_columns:
+        orders: [user_id]
+      candidate_column_markers_present: false
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      outcome: degraded
+      assertions:
+        - a matching index without a declaration is not proof of uniqueness
+        - relevant unverified coverage is not treated as non-unique or published as a guessed diagram
+        - the existing clipboard content remains unchanged
+
   - id: selection-order-invariance
     purpose: Prove table ordering is canonical rather than inherited from incidental UI selection order.
     selection_variants:

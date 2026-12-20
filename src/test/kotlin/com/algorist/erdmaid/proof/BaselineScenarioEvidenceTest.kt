@@ -59,6 +59,10 @@ class BaselineScenarioEvidenceTest {
             "src/test/kotlin/com/algorist/erdmaid/core/SchemaSnapshotTest.kt"
         private const val HOST =
             "src/test/kotlin/com/algorist/erdmaid/host/HostExportPipelineTest.kt"
+        private const val METADATA =
+            "src/test/kotlin/com/algorist/erdmaid/host/DatabaseMetadataEvidenceTest.kt"
+        private const val LIVE_IDE =
+            "src/integrationTest/kotlin/com/algorist/erdmaid/integration/LiveIdeSmokeTest.kt"
         private const val LARGE_HOST =
             "src/test/kotlin/com/algorist/erdmaid/host/HostLargeWorkloadProofTest.kt"
         private const val SELECTION =
@@ -89,6 +93,15 @@ class BaselineScenarioEvidenceTest {
                 test(HOST, "fun `unrelated SQLite-style UNIQUE index does not block complete physical ER export`"),
             ),
             "relevant-unverified-unique-index" to listOf(
+                test(HOST, "fun `possibly relevant SQLite-style UNIQUE index still leaves clipboard untouched`"),
+            ),
+            "h2-declared-unique-key-with-matching-index" to listOf(
+                test(METADATA, "fun `H2 declared key and exact ordinary unique index prove tuple without candidate markers`"),
+                test(LIVE_IDE, "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE"),
+                test(LIVE_IDE, "requirePublishedOne = true"),
+            ),
+            "h2-unique-index-without-declared-key" to listOf(
+                test(METADATA, "fun `H2 singleton unique index without a declaration remains unverified`"),
                 test(HOST, "fun `possibly relevant SQLite-style UNIQUE index still leaves clipboard untouched`"),
             ),
             "selection-order-invariance" to listOf(
