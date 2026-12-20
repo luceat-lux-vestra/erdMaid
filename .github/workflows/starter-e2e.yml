@@ -37,6 +37,13 @@ jobs:
           ref: 60cc4520e7616ee9c8c89d877175c40b0da9d599
           persist-credentials: false
 
+      - name: Verify source commit and tree before processing cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
