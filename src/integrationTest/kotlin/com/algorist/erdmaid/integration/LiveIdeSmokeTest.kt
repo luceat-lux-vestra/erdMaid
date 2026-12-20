@@ -142,6 +142,7 @@ class LiveIdeSmokeTest {
             ideInfo = IdeInfo.DataGrip,
             productLabel = "DATAGRIP",
             ensureActivation = ::ensureDataGripActivation,
+            verifyShopCompositeUnique = true,
         )
     }
 
@@ -150,6 +151,7 @@ class LiveIdeSmokeTest {
         ideInfo: IdeInfo,
         productLabel: String,
         ensureActivation: (com.intellij.ide.starter.ide.IDETestContext, Path) -> Unit,
+        verifyShopCompositeUnique: Boolean = false,
     ) {
         Files.writeString(
             projectDirectory.resolve("README.md"),
@@ -271,6 +273,13 @@ class LiveIdeSmokeTest {
                         sentinel = "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE",
                         requirePublishedOne = true,
                     )
+
+                    if (verifyShopCompositeUnique) {
+                        // Add the four-table reproduction after the existing PUBLIC group proof.
+                        h2.createShopCompositeUniqueSchema()
+                        refreshH2DataSourceAfterFixtureChange(expectedTable = H2_SHOP_ORDER_ITEMS)
+                        assertShopCompositeUniqueH2Scenario()
+                    }
 
                     createDataSourceThroughDatabaseTools(
                         dataSourceType = "SQLite",
@@ -1159,6 +1168,50 @@ class LiveIdeSmokeTest {
         }
     }
 
+    private fun Driver.assertShopCompositeUniqueH2Scenario() {
+        val ordersUsers = H2_SHOP_ORDERS_CUSTOMERS_FK to (H2_SHOP_CUSTOMERS to H2_SHOP_ORDERS)
+        val itemsOrders = H2_SHOP_ITEMS_ORDERS_FK to (H2_SHOP_ORDERS to H2_SHOP_ORDER_ITEMS)
+        val itemsProducts = H2_SHOP_ITEMS_PRODUCTS_FK to (H2_SHOP_PRODUCTS to H2_SHOP_ORDER_ITEMS)
+
+        fun assertExport(selection: Set<String>, sentinel: String, vararg expected: Pair<String, Pair<String, String>>) {
+            val document = exportSelectedTables(
+                dataSourceName = H2_DRIVER_NAME,
+                selectedTables = selection,
+                sentinel = sentinel,
+                rightClickName = H2_SHOP_ORDER_ITEMS,
+            )
+            assertEquals(
+                selection.sorted(),
+                document.lineSequence()
+                    .filter { it.contains("[\"") && it.endsWith("\"] {") }
+                    .map { it.substringAfter("[\"").substringBefore("\"] {") }
+                    .sorted()
+                    .toList(),
+                "$sentinel: each selected table must be published exactly once and no other table may be included",
+            )
+            val physicalEdges = document.lineSequence().map(String::trimStart)
+                .filter { " : \"physical:" in it }.toList()
+            assertEquals(
+                expected.map { (fk, endpoints) ->
+                    val (parent, child) = endpoints
+                    val parentId = entityIdForLabel(document, parent)
+                    val childId = entityIdForLabel(document, child)
+                    "$parentId ||..o{ $childId : \"physical:$fk\""
+                }.sorted(),
+                physicalEdges.sorted(),
+                "$sentinel: each selected physical FK must have the exact endpoints and a MANY child maximum",
+            )
+        }
+
+        assertExport(setOf(H2_SHOP_ORDERS, H2_SHOP_ORDER_ITEMS), "ERDMAID_E2E_H2_SHOP_ORDER_ITEMS_ORDERS", itemsOrders)
+        assertExport(setOf(H2_SHOP_PRODUCTS, H2_SHOP_ORDER_ITEMS), "ERDMAID_E2E_H2_SHOP_ORDER_ITEMS_PRODUCTS", itemsProducts)
+        assertExport(
+            setOf(H2_SHOP_CUSTOMERS, H2_SHOP_ORDERS, H2_SHOP_PRODUCTS, H2_SHOP_ORDER_ITEMS),
+            "ERDMAID_E2E_H2_SHOP_ALL_FOUR",
+            ordersUsers, itemsOrders, itemsProducts,
+        )
+    }
+
     private fun Driver.exportUnrelatedUniqueScenario(
         dataSourceName: String,
         ordersTable: String,
@@ -1744,6 +1797,45 @@ class LiveIdeSmokeTest {
             }
         }
 
+        fun createShopCompositeUniqueSchema() {
+            keeper.createStatement().use { statement ->
+                statement.execute("CREATE TABLE $H2_SHOP_CUSTOMERS (CUSTOMER_ID BIGINT PRIMARY KEY)")
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SHOP_ORDERS (
+                      ORDER_ID BIGINT PRIMARY KEY,
+                      CUSTOMER_ID BIGINT NOT NULL,
+                      CONSTRAINT $H2_SHOP_ORDERS_CUSTOMERS_FK
+                        FOREIGN KEY (CUSTOMER_ID) REFERENCES $H2_SHOP_CUSTOMERS(CUSTOMER_ID)
+                    )
+                    """.trimIndent(),
+                )
+                statement.execute("CREATE TABLE $H2_SHOP_PRODUCTS (PRODUCT_ID BIGINT PRIMARY KEY)")
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SHOP_ORDER_ITEMS (
+                      ITEM_ID BIGINT PRIMARY KEY,
+                      ORDER_ID BIGINT NOT NULL,
+                      PRODUCT_ID BIGINT NOT NULL,
+                      QUANTITY INTEGER NOT NULL,
+                      UNIQUE (ORDER_ID, PRODUCT_ID),
+                      CONSTRAINT $H2_SHOP_ITEMS_ORDERS_FK
+                        FOREIGN KEY (ORDER_ID) REFERENCES $H2_SHOP_ORDERS(ORDER_ID),
+                      CONSTRAINT $H2_SHOP_ITEMS_PRODUCTS_FK
+                        FOREIGN KEY (PRODUCT_ID) REFERENCES $H2_SHOP_PRODUCTS(PRODUCT_ID)
+                    )
+                    """.trimIndent(),
+                )
+                // Each member independently admits multiple child rows; the pair stays unique.
+                statement.execute("INSERT INTO $H2_SHOP_CUSTOMERS VALUES (1)")
+                statement.execute("INSERT INTO $H2_SHOP_ORDERS VALUES (101, 1), (102, 1)")
+                statement.execute("INSERT INTO $H2_SHOP_PRODUCTS VALUES (201), (202)")
+                statement.execute(
+                    "INSERT INTO $H2_SHOP_ORDER_ITEMS VALUES (1, 101, 201, 1), (2, 101, 202, 1), (3, 102, 201, 2)",
+                )
+            }
+        }
+
         fun createIndependentSingletonUniqueTable() {
             keeper.createStatement().use { statement ->
                 statement.execute(
@@ -1844,11 +1936,19 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v11"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v12"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"
         const val EXPORT_ACTION_TEXT = "Export as Mermaid ERD (erdMaid)"
+
+        const val H2_SHOP_CUSTOMERS = "ERDMAID_SHOP_CUSTOMERS"
+        const val H2_SHOP_ORDERS = "ERDMAID_SHOP_ORDERS"
+        const val H2_SHOP_PRODUCTS = "ERDMAID_SHOP_PRODUCTS"
+        const val H2_SHOP_ORDER_ITEMS = "ERDMAID_SHOP_ORDER_ITEMS"
+        const val H2_SHOP_ORDERS_CUSTOMERS_FK = "FK_ERDMAID_SHOP_ORDERS_CUSTOMERS"
+        const val H2_SHOP_ITEMS_ORDERS_FK = "FK_ERDMAID_SHOP_ITEMS_ORDERS"
+        const val H2_SHOP_ITEMS_PRODUCTS_FK = "FK_ERDMAID_SHOP_ITEMS_PRODUCTS"
 
         const val H2_USERS_TABLE = "ERDMAID_H2_USERS"
         const val H2_ORDERS_TABLE = "ERDMAID_H2_ORDERS"
