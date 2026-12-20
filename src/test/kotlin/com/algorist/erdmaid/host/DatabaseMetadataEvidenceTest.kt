@@ -323,6 +323,22 @@ class DatabaseMetadataEvidenceTest {
     }
 
     @Test
+    fun `H2 composite unique index without a declaration remains unverified`() {
+        val ids = listOf("parent_id", "note").associateWith { ColumnId(tableId, it) }
+        val indices = listOf(index(unique = true, functionBased = false, "parent_id", "note"))
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, indices, ids)
+        assertEquals(setOf(setOf("parent_id", "note")), tuples)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices, emptyList(), ids, h2KeyIndexTuples = tuples,
+        )
+
+        assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
+        assertEquals(listOf(ids.getValue("parent_id"), ids.getValue("note")),
+            partition.unverifiedUniqueCoverage.single().columns.toList())
+    }
+
+    @Test
     fun `function indexes and unresolved index columns remain in fail-closed authority check`() {
         val ids = mapOf("parent_id" to ColumnId(tableId, "parent_id"))
         val functionIndex = index(unique = true, functionBased = true, "parent_id")

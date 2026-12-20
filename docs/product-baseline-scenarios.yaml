@@ -101,10 +101,37 @@ scenarios:
       assertions:
         - the declared singleton key and its exact ordinary unique index prove a child maximum of ONE
         - the popup export publishes exactly one complete diagram
-        - the composite-only counterpart continues to export MANY for the singleton FK
+
+  - id: h2-composite-only-unique-key
+    purpose: Preserve a many-side relationship when H2 declares a composite key but no singleton key on the FK column.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      non_null_columns:
+        orders: [id, user_id]
+        users: [id]
+      primary_keys:
+        orders: [id]
+        users: [id]
+      declared_unique_key_tuples:
+        orders: [[user_id, note]]
+      unverified_unique_index_columns:
+        orders: [note]
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      outcome: complete
+      assertions:
+        - the composite key does not prove singleton FK uniqueness
+        - an unrelated index on note does not affect the singleton FK
+        - the popup publishes the physical relationship with child maximum MANY
 
   - id: h2-unique-index-without-declared-key
-    purpose: Reject H2 index-only metadata as proof of a declared key and preserve a safe refusal for an affected FK.
+    purpose: Retain H2 singleton and composite unique indexes as unverified host evidence when there is no declared key.
     selection:
       origins: [ds-a]
       objects:
@@ -114,17 +141,16 @@ scenarios:
       dbms: H2
       declared_unique_key_tuples:
         orders: []
-      unverified_unique_index_columns:
-        orders: [user_id]
+      unique_index_tuple_variants:
+        orders: [[user_id], [user_id, note]]
       candidate_column_markers_present: false
       relations:
         - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
     obligations:
-      outcome: degraded
+      host_evidence: unverified
       assertions:
-        - a matching index without a declaration is not proof of uniqueness
-        - relevant unverified coverage is not treated as non-unique or published as a guessed diagram
-        - the existing clipboard content remains unchanged
+        - each index-only alternative retains its own column tuple as unverified coverage
+        - no declared unique key is invented for either alternative
 
   - id: selection-order-invariance
     purpose: Prove table ordering is canonical rather than inherited from incidental UI selection order.

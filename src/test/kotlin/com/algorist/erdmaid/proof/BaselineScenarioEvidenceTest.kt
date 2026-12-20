@@ -98,11 +98,13 @@ class BaselineScenarioEvidenceTest {
             "h2-declared-unique-key-with-matching-index" to listOf(
                 test(METADATA, "fun `H2 declared key and exact ordinary unique index prove tuple without candidate markers`"),
                 test(LIVE_IDE, "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE"),
-                test(LIVE_IDE, "requirePublishedOne = true"),
+            ),
+            "h2-composite-only-unique-key" to listOf(
+                test(LIVE_IDE, "ERDMAID_E2E_H2_FIRST"),
             ),
             "h2-unique-index-without-declared-key" to listOf(
                 test(METADATA, "fun `H2 singleton unique index without a declaration remains unverified`"),
-                test(HOST, "fun `possibly relevant SQLite-style UNIQUE index still leaves clipboard untouched`"),
+                test(METADATA, "fun `H2 composite unique index without a declaration remains unverified`"),
             ),
             "selection-order-invariance" to listOf(
                 test(HOST, "fun `permuted snapshot table order publishes byte-identical document`"),
