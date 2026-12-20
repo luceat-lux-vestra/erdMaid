@@ -129,6 +129,7 @@ class LiveIdeSmokeTest {
             projectDirectory = projectDirectory,
             ideInfo = IdeInfo.IdeaUltimate,
             productLabel = "IDEA_ULTIMATE",
+            expectedProductCode = "IU",
             ensureActivation = ::ensureUltimateActivation,
         )
     }
@@ -141,6 +142,7 @@ class LiveIdeSmokeTest {
             projectDirectory = projectDirectory,
             ideInfo = IdeInfo.DataGrip,
             productLabel = "DATAGRIP",
+            expectedProductCode = "DB",
             ensureActivation = ::ensureDataGripActivation,
             verifyShopCompositeUnique = true,
         )
@@ -150,6 +152,7 @@ class LiveIdeSmokeTest {
         projectDirectory: Path,
         ideInfo: IdeInfo,
         productLabel: String,
+        expectedProductCode: String,
         ensureActivation: (com.intellij.ide.starter.ide.IDETestContext, Path) -> Unit,
         verifyShopCompositeUnique: Boolean = false,
     ) {
@@ -202,15 +205,17 @@ class LiveIdeSmokeTest {
                         installedPlugin.getVersion(),
                         "live IDEA must load the exact packaged plugin version",
                     )
-                    println(
-                        "ERDMAID_E2E_PLUGIN id=com.algorist.erdmaid version=${installedPlugin.getVersion()} " +
-                            "fixture_revision=$FIXTURE_REVISION",
-                    )
                     val applicationInfo = service<ApplicationInfoRef>()
+                    val actualProductCode = applicationInfo.getBuild().asString().substringBefore('-')
+                    assertEquals(expectedProductCode, actualProductCode, "Starter must launch the intended IDE product")
                     assertEquals(
                         IDE_RELEASE,
                         applicationInfo.getFullVersion(),
-                        "Starter must launch the exact maintained IDEA release",
+                        "Starter must launch the exact maintained IDE release",
+                    )
+                    println(
+                        "ERDMAID_E2E_PLUGIN id=com.algorist.erdmaid version=${installedPlugin.getVersion()} " +
+                            "fixture_revision=$FIXTURE_REVISION product=$actualProductCode",
                     )
                     println(
                         "ERDMAID_E2E_HOST product=$productLabel " +
@@ -1942,8 +1947,12 @@ class LiveIdeSmokeTest {
     }
 
     private companion object {
-        const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v14"
+        private val starterFixture = java.util.Properties().apply {
+            val resource = checkNotNull(LiveIdeSmokeTest::class.java.getResourceAsStream("/starter-fixture.properties"))
+            resource.use { load(it) }
+        }
+        val IDE_RELEASE: String = checkNotNull(starterFixture.getProperty("ide_release"))
+        val FIXTURE_REVISION: String = checkNotNull(starterFixture.getProperty("fixture_revision"))
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"
