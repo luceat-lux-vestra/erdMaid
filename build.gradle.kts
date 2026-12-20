@@ -104,8 +104,8 @@ configurations.getByName("integrationTestImplementation") {
 // Dependencies are managed with Gradle version catalog - read more: https://docs.gradle.org/current/userguide/version_catalogs.html
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    testImplementation(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
-    testImplementation(platform("tools.jackson:jackson-bom:3.3.0"))
+    testImplementation(platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
+    testImplementation(platform("tools.jackson:jackson-bom:3.3.1"))
     testImplementation(platform("io.opentelemetry:opentelemetry-bom:1.69.0"))
 
     add("integrationTestImplementation", "org.junit.jupiter:junit-jupiter:6.1.3")
@@ -127,8 +127,8 @@ dependencies {
     // runtime dependencies; remove the constraints when JetBrains' Starter graph carries
     // equivalent-or-newer fixed versions natively.
     add("integrationTestImplementation", platform("io.netty:netty-bom:4.2.22.Final"))
-    add("integrationTestImplementation", platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
-    add("integrationTestImplementation", platform("tools.jackson:jackson-bom:3.3.0"))
+    add("integrationTestImplementation", platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
+    add("integrationTestImplementation", platform("tools.jackson:jackson-bom:3.3.1"))
     add("integrationTestImplementation", platform("io.opentelemetry:opentelemetry-bom:1.69.0"))
     constraints {
         add("integrationTestImplementation", "org.bouncycastle:bcprov-jdk18on:1.87") {
