@@ -115,7 +115,7 @@ private fun Driver.clipboardText(): String? =
  * SQL identifiers and popup gesture simultaneously cover the #234 readability and #237 eligibility
  * regressions. Unit tests still own exhaustive semantic truth tables; this test owns the real IDE
  * process, Database tool-window selection, popup action and IDE clipboard boundary. An H2 fixture
- * with both the composite UNIQUE and an independent UNIQUE on USER_ID must never export MANY.
+ * with both the composite UNIQUE and an independent UNIQUE on USER_ID must export ONE.
  */
 class LiveIdeSmokeTest {
     private val pluginPath = pathOf(System.getProperty("path.to.build.plugin")).toAbsolutePath()
@@ -269,6 +269,7 @@ class LiveIdeSmokeTest {
                         ordersTable = H2_SINGLETON_UNIQUE_ORDERS_TABLE,
                         usersTable = H2_USERS_TABLE,
                         sentinel = "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE",
+                        requirePublishedOne = true,
                     )
 
                     createDataSourceThroughDatabaseTools(
@@ -1028,6 +1029,7 @@ class LiveIdeSmokeTest {
         ordersTable: String,
         usersTable: String,
         sentinel: String,
+        requirePublishedOne: Boolean = false,
     ) {
         expireNotifications()
         copyThroughIde(sentinel)
@@ -1059,6 +1061,7 @@ class LiveIdeSmokeTest {
 
         if (terminal.getContent().contains("mermaid-cardinality-unavailable")) {
             println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=UNAVAILABLE")
+            assertFalse(requirePublishedOne, "declared H2 singleton UNIQUE with exact backing evidence must export ONE")
             assertEquals(
                 sentinel,
                 clipboardText(),
@@ -1072,7 +1075,6 @@ class LiveIdeSmokeTest {
         print(document)
         if (!document.endsWith("\n")) println()
         println("ERDMAID_E2E_DOCUMENT_END datasource=$dataSourceName sentinel=$sentinel")
-        println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=ONE")
         val edge = document.lineSequence().single { line ->
             line.contains("physical:") && line.contains("||..o|")
         }
@@ -1084,6 +1086,7 @@ class LiveIdeSmokeTest {
             document.contains(" ||..o{ ") || document.contains(" |o..o{ "),
             "relevant UNIQUE must never be generalized to a MANY child multiplicity",
         )
+        println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=ONE")
     }
 
     private fun Driver.assertMixedViewSelectionFailsClosed() {
@@ -1841,7 +1844,7 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v10"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v11"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"
