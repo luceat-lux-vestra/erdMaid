@@ -46,6 +46,8 @@ def main() -> None:
     parser.add_argument("manifest", type=Path)
     parser.add_argument("log", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.mode == "log" and args.log is None:
+        parser.error("log mode requires a log path")
     try:
         manifest = read_manifest(args.manifest)
         if args.mode == "log":
