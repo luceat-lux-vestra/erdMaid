@@ -1547,19 +1547,22 @@ class LiveIdeSmokeTest {
                 "authoritatively absent SQLite TEXT length must not be fabricated as zero",
             )
         }
+        val ordersId = entityIdForLabel(document, ordersTable)
+        val usersId = entityIdForLabel(document, usersTable)
+        val physicalEdges = document.lineSequence().map(String::trimStart)
+            .filter { " : \"physical:" in it }.toList()
+        val edge = physicalEdges.singleOrNull()
+        assertEquals(
+            "$usersId ||..o{ $ordersId",
+            edge?.substringBefore(" : "),
+            "The selected USER_ID physical FK must have exact endpoints and a MANY child maximum for $dataSourceName",
+        )
         if (expectedFkName != null) {
-            assertTrue(
-                expectedFkName in document,
-                "named physical FK must survive $dataSourceName capture and Mermaid serialization",
-            )
+            assertEquals("\"physical:$expectedFkName\"", edge?.substringAfter(" : "))
         }
         assertTrue(
             "%% FK: physical" in document,
             "real physical relation annotation must be present for $dataSourceName",
-        )
-        assertTrue(
-            " ||..o{ " in document,
-            "unrelated unique evidence must not collapse the USER_ID FK to one-to-one for $dataSourceName",
         )
         assertFalse(
             Regex("""\bc_[A-Za-z0-9_]""").containsMatchIn(document),
@@ -1940,7 +1943,7 @@ class LiveIdeSmokeTest {
 
     private companion object {
         const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v13"
+        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v14"
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"

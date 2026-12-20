@@ -416,12 +416,15 @@ scenarios:
         - {kind: table, schema: sales, name: " A "}
         - {kind: table, schema: sales, name: A}
         - {kind: table, schema: sales, name: 배송}
+        - {kind: table, schema: sales, name: Child}
         - {kind: table, catalog: c1, schema: sales, name: orders}
         - {kind: table, catalog: c2, schema: sales, name: orders}
     facts:
       semantic_identity: canonical_exact
       candidate_id_stems_may_collide: true
-      relationships_bind_by_canonical_table_identity: true
+      relations:
+        - {provenance: physical, child: Child, child_columns: [spaced_a_id], parent: " A ", parent_columns: [id]}
+        - {provenance: physical, child: Child, child_columns: [exact_a_id], parent: A, parent_columns: [id]}
     obligations:
       outcome: complete
       assertions:
