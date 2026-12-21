@@ -4,6 +4,8 @@ import com.algorist.erdmaid.core.ColumnId
 import com.algorist.erdmaid.core.CoreDiagnostic
 import com.algorist.erdmaid.core.Evidence
 import com.algorist.erdmaid.core.ExportOutcome
+import com.algorist.erdmaid.core.ForeignKeyColumnMapping
+import com.algorist.erdmaid.core.ForeignKeyFact
 import com.algorist.erdmaid.core.FrozenList
 import com.algorist.erdmaid.core.OptionalValue
 import com.algorist.erdmaid.core.OriginId
@@ -12,6 +14,7 @@ import com.algorist.erdmaid.core.RawTypeMetadata
 import com.algorist.erdmaid.core.RelationProvenance
 import com.algorist.erdmaid.core.SchemaSnapshot
 import com.algorist.erdmaid.core.TableId
+import com.algorist.erdmaid.core.TableReferenceEvidence
 import com.algorist.erdmaid.core.TableSnapshot
 import com.algorist.erdmaid.core.ColumnSnapshot
 import com.algorist.erdmaid.core.frozenListOf
@@ -101,6 +104,48 @@ class MermaidDocumentSerializerTest {
         assertEquals(
             prefix + "    $parentId ||..o{ $childId : \"physical\"\n",
             complete(nonIdentifying, includeColumnReferences = false),
+        )
+    }
+
+    @Test
+    fun `reordered parent primary key renders identifying edge and keeps ordered references`() {
+        val parentTable = table(
+            id = parent,
+            columns = frozenListOf(column(parent, "tenant", 0), column(parent, "id", 1)),
+            primaryKeyColumns = listOf("tenant", "id"),
+        )
+        val childTable = table(
+            id = child,
+            columns = frozenListOf(
+                column(child, "parent_id", 0).copy(nullable = known(false)),
+                column(child, "parent_tenant", 1).copy(nullable = known(false)),
+                column(child, "line_id", 2).copy(nullable = known(false)),
+            ),
+            primaryKeyColumns = listOf("parent_id", "parent_tenant", "line_id"),
+        ).copy(foreignKeys = known(frozenListOf(
+            ForeignKeyFact(
+                childTable = child,
+                referencedTable = TableReferenceEvidence(
+                    known(origin), OptionalValue.Absent, OptionalValue.Absent, known(parent.name),
+                ),
+                name = OptionalValue.Present("fk_reordered"),
+                provenance = known(RelationProvenance.PHYSICAL),
+                mappings = known(frozenListOf(
+                    ForeignKeyColumnMapping(ColumnId(child, "parent_id"), "id"),
+                    ForeignKeyColumnMapping(ColumnId(child, "parent_tenant"), "tenant"),
+                )),
+            ),
+        )))
+        val outcome = ErdGraphCompiler.compile(SchemaSnapshot(origin, frozenListOf(parentTable, childTable)))
+        assertTrue(outcome is ExportOutcome.Complete)
+        val graph = (outcome as ExportOutcome.Complete).value
+
+        assertEquals(
+            listOf(
+                "%% FK: physical $childId.parent_id -> $parentId.id, $childId.parent_tenant -> $parentId.tenant",
+                "$parentId ||--o{ $childId : \"physical:fk_reordered\"",
+            ),
+            complete(graph).lineSequence().map(String::trim).filter { "physical" in it }.toList(),
         )
     }
 

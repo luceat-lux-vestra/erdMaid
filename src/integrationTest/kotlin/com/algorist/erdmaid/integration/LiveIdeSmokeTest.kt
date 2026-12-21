@@ -318,6 +318,7 @@ class LiveIdeSmokeTest {
                         usersTable = SQLITE_RELEVANT_USERS_TABLE,
                         sentinel = "ERDMAID_E2E_SQLITE_RELEVANT_UNIQUE",
                     )
+                    assertReorderedParentPrimaryKeySQLiteScenario()
                     assertMixedViewSelectionFailsClosed()
                     assertCrossDataSourceSelectionFailsClosed()
                 }
@@ -1173,6 +1174,34 @@ class LiveIdeSmokeTest {
         }
     }
 
+    private fun Driver.assertReorderedParentPrimaryKeySQLiteScenario() {
+        val document = exportSelectedTables(
+            dataSourceName = SQLITE_DRIVER_NAME,
+            selectedTables = setOf(SQLITE_REORDERED_PARENT_TABLE, SQLITE_REORDERED_CHILD_TABLE),
+            rightClickName = SQLITE_REORDERED_CHILD_TABLE,
+            sentinel = "ERDMAID_E2E_SQLITE_REORDERED_PARENT_PK",
+        )
+        val parentId = entityIdForLabel(document, SQLITE_REORDERED_PARENT_TABLE)
+        val childId = entityIdForLabel(document, SQLITE_REORDERED_CHILD_TABLE)
+        val physicalEdges = document.lineSequence().map(String::trimStart)
+            .filter { " : \"physical" in it }.toList()
+        assertEquals(
+            listOf("$parentId ||--o{ $childId"),
+            physicalEdges.map { it.substringBefore(" : ") },
+            "reordering the target columns must not change the identifying connector or cardinality",
+        )
+
+        val prefix = "%% FK: physical "
+        val mappings = document.lineSequence().map(String::trimStart).single { it.startsWith(prefix) }
+            .removePrefix(prefix).split(", ")
+        // DatabaseTools may normalize FK order; either way the source-to-target pairs must be correct.
+        assertEquals(
+            listOf("$childId.PARENT_ID -> $parentId.ID", "$childId.PARENT_TENANT -> $parentId.TENANT_ID"),
+            mappings.sorted(),
+            "both foreign-key pairs must survive real SQLite introspection without rebinding",
+        )
+    }
+
     private fun Driver.assertShopCompositeUniqueH2Scenario() {
         val ordersUsers = H2_SHOP_ORDERS_CUSTOMERS_FK to (H2_SHOP_CUSTOMERS to H2_SHOP_ORDERS)
         val itemsOrders = H2_SHOP_ITEMS_ORDERS_FK to (H2_SHOP_ORDERS to H2_SHOP_ORDER_ITEMS)
@@ -1942,6 +1971,17 @@ class LiveIdeSmokeTest {
                         "CREATE UNIQUE INDEX UX_ERDMAID_SQLITE_RELEVANT_USER_ID " +
                             "ON $SQLITE_RELEVANT_ORDERS_TABLE(USER_ID)"
                     )
+                    val reorderedPrimaryKey = checkNotNull(
+                        LiveIdeSmokeTest::class.java.getResourceAsStream("/fixtures/sqlite-reordered-parent-pk.sql"),
+                    )
+                    reorderedPrimaryKey.bufferedReader().use { fixture ->
+                        // The checked-in fixture contains only fixed DDL/INSERTs, with no semicolons in values.
+                        fixture.readText().splitToSequence(';').map(String::trim)
+                            .filter(String::isNotEmpty).forEach { sql -> statement.execute(sql) }
+                    }
+                    statement.executeQuery("PRAGMA foreign_key_check").use { violations ->
+                        assertFalse(violations.next(), "SQLite must accept the reordered parent primary key")
+                    }
                 }
             }
         }
@@ -1994,5 +2034,7 @@ class LiveIdeSmokeTest {
         const val SQLITE_ORDERS_TABLE = "ERDMAID_SQLITE_ORDERS"
         const val SQLITE_RELEVANT_USERS_TABLE = "ERDMAID_SQLITE_RELEVANT_USERS"
         const val SQLITE_RELEVANT_ORDERS_TABLE = "ERDMAID_SQLITE_RELEVANT_ORDERS"
+        const val SQLITE_REORDERED_PARENT_TABLE = "ERDMAID_SQLITE_REORDERED_PARENT"
+        const val SQLITE_REORDERED_CHILD_TABLE = "ERDMAID_SQLITE_REORDERED_CHILD"
     }
 }
