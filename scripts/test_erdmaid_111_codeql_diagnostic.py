@@ -1,8 +1,10 @@
+import json
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, call
 
 from erdmaid_111_codeql_diagnostic import (
-    REPO, OLD, NEW, exact_event, overlay, production_paths, verify_coverage,
+    REPO, OLD, NEW, SUITE, exact_event, overlay, production_paths, run_query_suite, verify_coverage,
 )
 
 
@@ -38,6 +40,36 @@ class DiagnosticContract(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_coverage(expected, rows)
 
+
+    def test_sarif_generation_requests_required_native_evidence(self):
+        cli = "/runner/codeql"
+        db = Path("/runner/db")
+        output = Path("/runner/results/result.sarif")
+        invoke = Mock()
+        run_query_suite(invoke, cli, db, output)
+        self.assertEqual(invoke.call_args_list, [
+            call("run-queries", cli, "database", "run-queries", "--threads=2", "--", str(db), SUITE),
+            call("interpret-results", cli, "database", "interpret-results",
+                 "--format=sarifv2.1.0", "--sarif-category=/language:java-kotlin",
+                 "--sarif-group-rules-by-pack", "--sarif-include-diagnostics",
+                 f"--output={output}", "--threads=2", "--", str(db), SUITE),
+        ])
+        invoke = Mock(side_effect=RuntimeError("query process failed"))
+        with self.assertRaisesRegex(RuntimeError, "query process failed"):
+            run_query_suite(invoke, cli, db, output)
+        self.assertEqual(invoke.call_count, 1)
+
+    def test_diagnostic_runner_ownership_is_exact(self):
+        path = ".github/workflows/erdmaid-111-codeql-diagnostic.yml"
+        root = Path(__file__).resolve().parents[1]
+        registry = json.loads((root / ".github/dependency-update-policy.json").read_text())
+        owners = [entry for entry in registry["entries"]
+                  if path in entry["source_paths"] and entry.get("provenance", {}).get("label")]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]["source"], path)
+        self.assertEqual(owners[0]["source_paths"], [path])
+        self.assertEqual(owners[0]["strategy"], "UPDATE_PR")
+        self.assertEqual(owners[0]["provenance"], {"label": "ubuntu-26.04", "job": "diagnostic"})
 
     def test_workflow_exposes_no_publication_or_raw_transport(self):
         workflow = (Path(__file__).resolve().parents[1] /

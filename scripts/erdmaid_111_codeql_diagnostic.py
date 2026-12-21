@@ -94,6 +94,16 @@ def verify_coverage(expected: set[str], rows: list[list[str]]) -> int:
     return len(expected)
 
 
+def run_query_suite(call, cli: str, db: Path, output: Path) -> None:
+    # Use the same distinct query and SARIF stages as the native CodeQL Action.
+    # The unchanged verdict requires grouped pack rules and extraction diagnostics.
+    call("run-queries", cli, "database", "run-queries", "--threads=2", "--", str(db), SUITE)
+    call("interpret-results", cli, "database", "interpret-results",
+         "--format=sarifv2.1.0", "--sarif-category=/language:java-kotlin",
+         "--sarif-group-rules-by-pack", "--sarif-include-diagnostics",
+         f"--output={output}", "--threads=2", "--", str(db), SUITE)
+
+
 def publish_summary(receipt: dict) -> None:
     print(json.dumps(receipt, sort_keys=True))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -174,9 +184,7 @@ def execute() -> dict:
             require(MARKER in trace.read_bytes(), "resolved-compiler-not-observed")
             results = scratch / "results"
             results.mkdir()
-            call("analyze", cli, "database", "analyze", str(db), SUITE,
-                 "--format=sarifv2.1.0", "--sarif-category=/language:java-kotlin",
-                 f"--output={results / 'result.sarif'}", "--threads=2")
+            run_query_suite(call, cli, db, results / "result.sarif")
             verdict = check(results, "java-kotlin", SOURCE)
             require(verdict["rules"] == 76, "query-set-count-differs")
 

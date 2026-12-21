@@ -51,6 +51,22 @@
       }
     },
     {
+      "id": "erdmaid-111-diagnostic-linux-x64",
+      "source": ".github/workflows/erdmaid-111-codeql-diagnostic.yml",
+      "source_paths": [
+        ".github/workflows/erdmaid-111-codeql-diagnostic.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://github.com/actions/runner-images",
+      "mechanism": "Explicit GA hosted Linux x64 label, bound to this one-off diagnostic; any migration requires fresh reviewed evidence. Remove this entry with the diagnostic after 1.1.1 or native Kotlin support.",
+      "owner": "luceat-lux-vestra/erdMaid#296",
+      "validation": "Verify exact job and runner label in EG-DEP-001 and fail closed on a different effective Ubuntu release or host architecture.",
+      "provenance": {
+        "label": "ubuntu-26.04",
+        "job": "diagnostic"
+      }
+    },
+    {
       "id": "java-lts-metadata-runner",
       "source": ".github/workflows/java-lts.yml",
       "source_paths": [
