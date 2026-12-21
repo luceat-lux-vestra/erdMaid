@@ -1201,10 +1201,11 @@ class LiveIdeSmokeTest {
             val physicalEdges = document.lineSequence().map(String::trimStart)
                 .filter { " : \"physical:" in it }.toList()
             assertEquals(
-                expected.map { (fk, endpoints) ->
-                    val (parent, child) = endpoints
-                    val parentId = entityIdForLabel(document, parent)
-                    val childId = entityIdForLabel(document, child)
+                expected.map { edge ->
+                    val fk = edge.first
+                    val endpoints = edge.second
+                    val parentId = entityIdForLabel(document, endpoints.first)
+                    val childId = entityIdForLabel(document, endpoints.second)
                     "$parentId ||..o{ $childId : \"physical:$fk\""
                 }.sorted(),
                 physicalEdges.sorted(),
