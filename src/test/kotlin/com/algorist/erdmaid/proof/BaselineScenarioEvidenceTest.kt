@@ -75,6 +75,8 @@ class BaselineScenarioEvidenceTest {
             "src/test/kotlin/com/algorist/erdmaid/semantic/RelationCanonicalizationTest.kt"
         private const val MULTIPLICITY =
             "src/test/kotlin/com/algorist/erdmaid/semantic/RelationMultiplicityCompilerTest.kt"
+        private const val IDENTIFICATION =
+            "src/test/kotlin/com/algorist/erdmaid/semantic/RelationIdentificationCompilerTest.kt"
         private const val RENDERER =
             "src/test/kotlin/com/algorist/erdmaid/renderer/MermaidDocumentSerializerTest.kt"
         private const val TOKEN =
@@ -142,6 +144,17 @@ class BaselineScenarioEvidenceTest {
                 test(CORE, "fun `composite foreign key preserves ordered mappings`"),
                 test(GRAPH, "fun `graph preserves exact upstream relation collection including identification composite multiple self and provenance`"),
                 test(RENDERER, "fun `composite FK preserves mapping order in exact annotation`"),
+            ),
+            "composite-fk-reordered-parent-primary-key" to listOf(
+                test(CORE, "fun `composite primary key preserves authoritative column order`"),
+                test(IDENTIFICATION, "fun `parent primary key targeted in another order is still identifying`"),
+                test(RENDERER, "fun `reordered parent primary key renders identifying edge and keeps ordered references`"),
+                test(LIVE_IDE, "ERDMAID_E2E_SQLITE_REORDERED_PARENT_PK"),
+            ),
+            "composite-fk-unproven-parent-primary-key-target" to listOf(
+                test(IDENTIFICATION, "fun `alternate unique key and incomplete or repeated parent targets stay unavailable`"),
+                test(RENDERER, "fun `unknown cardinality and identification both fail closed without payload`"),
+                test(HOST, "fun `renderer degradation leaves publication unreachable`"),
             ),
             "multiple-foreign-keys-same-pair" to listOf(
                 test(CANONICAL_RELATION, "fun `table and provider iteration order produce exactly equal canonical output`"),
