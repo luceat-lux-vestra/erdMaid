@@ -271,6 +271,57 @@ scenarios:
         - primary-key order is preserved
         - child and parent FK column order is preserved pairwise
 
+  - id: composite-fk-reordered-parent-primary-key
+    purpose: Recognize a parent PK by exact column membership without reordering the foreign-key pairs.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: sales, name: order_lines}
+        - {kind: table, schema: sales, name: orders}
+    facts:
+      primary_keys:
+        order_lines: [order_id, tenant_id, line_no]
+        orders: [tenant_id, id]
+      relations:
+        - provenance: physical
+          child: order_lines
+          child_columns: [order_id, tenant_id]
+          parent: orders
+          parent_columns: [id, tenant_id]
+    obligations:
+      outcome: complete
+      assertions:
+        - the FK is known to be identifying even though the declared parent PK lists tenant_id first
+        - the ordered pairs remain order_id to id followed by tenant_id to tenant_id
+        - the parent PK remains in declared order
+
+  - id: composite-fk-unproven-parent-primary-key-target
+    purpose: Do not infer identification when a child PK contains the FK but the target is not exactly the parent PK.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: sales, name: order_lines}
+        - {kind: table, schema: sales, name: orders}
+    facts:
+      primary_keys:
+        order_lines: [order_id, tenant_id, line_no]
+        orders: [tenant_id, id]
+      declared_unique_keys:
+        orders: [[alternate_tenant, alternate_id]]
+      # Each case is independent. Invalid target shapes are incomplete metadata, not supported DB declarations.
+      relation_cases:
+        alternate_unique: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id], parent: orders, parent_columns: [alternate_tenant, alternate_id]}
+        partial_primary: {provenance: physical, child: order_lines, child_columns: [tenant_id], parent: orders, parent_columns: [tenant_id]}
+        repeated_primary: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id], parent: orders, parent_columns: [tenant_id, tenant_id]}
+        full_primary_with_repeat: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id, line_no], parent: orders, parent_columns: [tenant_id, id, tenant_id]}
+    obligations:
+      outcome: degraded
+      assertions:
+        - identification is unavailable in each case
+        - an alternate UNIQUE key does not substitute for the primary key in this rule
+        - duplicate targets do not prove identification even if every parent PK column is present
+        - do not fabricate an identifying or non-identifying connector or publish a complete diagram
+
   - id: multiple-foreign-keys-same-pair
     purpose: Prevent distinct relations between the same endpoints from collapsing.
     selection:

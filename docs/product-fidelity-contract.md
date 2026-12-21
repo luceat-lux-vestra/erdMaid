@@ -83,8 +83,10 @@ The maintained semantic pipeline derives renderer-neutral multiplicity before Me
 - a virtual relation does not itself prove referential integrity, so its required parent minimum may remain unavailable;
 - relation maxima are derived from authoritative tuple uniqueness evidence;
 - `childrenPerParent.minimum` is zero because a parent row does not imply that a child row exists;
-- identification requires the FK's child columns to be in the child primary key and the targets to cover precisely the parent primary key,
-  regardless of target order. The original ordered FK column pairs are preserved;
+- when a known child primary key excludes any FK child column, the relation is known to be non-identifying;
+- otherwise, identification requires known child and parent primary keys and exactly one FK target for each parent PK column,
+  regardless of target order. Targets covering an alternate `UNIQUE` key, only part of the parent PK, or a repeated parent PK column do not prove identification;
+  the original ordered FK column pairs are preserved;
 - partial evidence remains partial rather than collapsing to a default.
 
 The Mermaid renderer maps only fully known `{minimum ZERO|ONE, maximum ONE|MANY}` bounds to Mermaid end tokens. It never falls back to the removed legacy `||--o{` default. Identifying versus non-identifying semantics similarly produce `--` versus `..` only when the required semantic evidence is known.
@@ -160,6 +162,9 @@ Maintained binary inventory evidence establishes that virtual/external DatabaseT
 The H2 corroboration rule is a refinement under [product-policy authority #33](https://github.com/luceat-lux-vestra/erdMaid/issues/33), exercised by the exact-tuple and index-only controls in the baseline scenarios. A marker on a column already accounted for by a grouped key does not identify a separate singleton constraint. A standalone marker contributes unverified singleton coverage: it can block an otherwise negative uniqueness claim for a tuple it could constrain, but cannot prove uniqueness or override a proven key. Independently reported singleton key or index evidence is evaluated separately.
 
 A maintained architecture that cannot represent an applicable scenario is incomplete even if happy-path tests are green.
+
+
+The reordered-parent-key rule is a refinement under [product-policy authority #33](https://github.com/luceat-lux-vestra/erdMaid/issues/33). The baseline scenarios distinguish membership in the parent PK from the published order of the FK pairs, and do not extend identification to alternate or incomplete parent targets.
 
 ## Change control
 
