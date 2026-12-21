@@ -74,6 +74,84 @@ scenarios:
         - no fabricated 1-to-many relationship is published
         - the existing clipboard content remains unchanged
 
+  - id: h2-declared-unique-key-with-matching-index
+    purpose: Distinguish a declared singleton UNIQUE key from membership in a grouped H2 UNIQUE key.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      non_null_columns:
+        orders: [id, user_id]
+        users: [id]
+      primary_keys:
+        orders: [id]
+        users: [id]
+      declared_unique_key_tuples:
+        orders: [[user_id, note], [user_id]]
+      matching_ordinary_unique_index_tuples:
+        orders: [[user_id, note], [user_id]]
+      candidate_column_markers_present: false
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      outcome: complete
+      assertions:
+        - the declared singleton key and its exact ordinary unique index prove a child maximum of ONE
+        - the popup export publishes exactly one complete diagram
+
+  - id: h2-composite-only-unique-key
+    purpose: Preserve a many-side relationship when H2 declares a composite key but no singleton key on the FK column.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      non_null_columns:
+        orders: [id, user_id]
+        users: [id]
+      primary_keys:
+        orders: [id]
+        users: [id]
+      declared_unique_key_tuples:
+        orders: [[user_id, note]]
+      unverified_unique_index_columns:
+        orders: [note]
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      outcome: complete
+      assertions:
+        - the composite key does not prove singleton FK uniqueness
+        - an unrelated index on note does not affect the singleton FK
+        - the popup publishes the physical relationship with child maximum MANY
+
+  - id: h2-unique-index-without-declared-key
+    purpose: Retain H2 singleton and composite unique indexes as unverified host evidence when there is no declared key.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: public, name: orders}
+        - {kind: table, schema: public, name: users}
+    facts:
+      dbms: H2
+      declared_unique_key_tuples:
+        orders: []
+      unique_index_tuple_variants:
+        orders: [[user_id], [user_id, note]]
+      candidate_column_markers_present: false
+      relations:
+        - {provenance: physical, child: orders, child_columns: [user_id], parent: users, parent_columns: [id]}
+    obligations:
+      host_evidence: unverified
+      assertions:
+        - each index-only alternative retains its own column tuple as unverified coverage
+        - no declared unique key is invented for either alternative
+
   - id: selection-order-invariance
     purpose: Prove table ordering is canonical rather than inherited from incidental UI selection order.
     selection_variants:
@@ -328,7 +406,32 @@ scenarios:
         - canonical metadata preserves authoritative raw identity
         - renderer escaping is context-specific and idempotent
         - hostile text cannot create a second Mermaid statement or line
-        - if sanitization creates a rendered collision, generation fails before clipboard publication rather than merging distinct metadata
+        - if final IDs or display labels collide after safe ID allocation, generation fails before clipboard publication rather than merging distinct metadata
+
+  - id: document-scoped-readable-entity-ids
+    purpose: Prevent shortened Mermaid IDs from conflating distinct canonical entities or their edges.
+    selection:
+      origins: [ds-a]
+      objects:
+        - {kind: table, schema: sales, name: " A "}
+        - {kind: table, schema: sales, name: A}
+        - {kind: table, schema: sales, name: 배송}
+        - {kind: table, schema: sales, name: Child}
+        - {kind: table, catalog: c1, schema: sales, name: orders}
+        - {kind: table, catalog: c2, schema: sales, name: orders}
+    facts:
+      semantic_identity: canonical_exact
+      candidate_id_stems_may_collide: true
+      relations:
+        - {provenance: physical, child: Child, child_columns: [spaced_a_id], parent: " A ", parent_columns: [id]}
+        - {provenance: physical, child: Child, child_columns: [exact_a_id], parent: A, parent_columns: [id]}
+    obligations:
+      outcome: complete
+      assertions:
+        - final entity IDs are unique and stable for the same canonical selection
+        - exact display names and each relationship endpoint are preserved
+        - rendered IDs can use readable ASCII stems without claiming to transliterate Unicode labels
+        - an unresolved final ID or display alias collision must prevent publication
 
   - id: mixed-table-and-view-selection
     purpose: Prevent silent partial export of user intent.

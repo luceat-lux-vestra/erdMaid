@@ -19,7 +19,8 @@ import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.TableReferenceEvidence
 import com.algorist.erdmaid.core.TableSnapshot
 import com.algorist.erdmaid.core.UniqueKeyFact
-import com.algorist.erdmaid.core.UnverifiedUniqueIndexFact
+import com.algorist.erdmaid.core.UnverifiedUniqueCoverageFact
+import com.intellij.database.Dbms
 import com.intellij.database.model.DasColumn
 import com.intellij.database.model.DasForeignKey
 import com.intellij.database.model.DasIndex
@@ -379,13 +380,10 @@ internal object JetBrainsDatabaseHost {
             val columns = DasUtil.getColumns(table).toList()
             val snapshots = ArrayList<ColumnSnapshot>(columns.size)
             val byName = LinkedHashMap<String, ColumnId>(columns.size)
-            val columnObjectsByName = LinkedHashMap<String, DasColumn>(columns.size)
             for (index in columns.indices) {
                 val column = columns[index]
                 val columnId = ColumnId(tableId, column.name)
-                if (byName.putIfAbsent(column.name, columnId) != null ||
-                    columnObjectsByName.putIfAbsent(column.name, column) != null
-                ) {
+                if (byName.putIfAbsent(column.name, columnId) != null) {
                     return degraded("metadata-duplicate-column-name")
                 }
                 val dataType = column.dasType.toDataType()
@@ -429,20 +427,22 @@ internal object JetBrainsDatabaseHost {
             val candidateMarkers = columns
                 .filter { column -> DasColumn.Attribute.CANDIDATE_KEY in table.getColumnAttrs(column) }
                 .mapTo(linkedSetOf()) { it.name }
-            val indexEvidence = partitionUnverifiedUniqueIndexes(
-                indices = DasUtil.getIndices(table).toList(),
+            val indices = DasUtil.getIndices(table).toList()
+            val h2KeyIndexTuples = h2UniqueIndexTuples(dbTable.dataSource.dbms, indices, byName)
+            val uniqueEvidence = partitionUniqueEvidence(
+                indices = indices,
                 tableKeys = tableKeys,
                 columnIds = byName,
                 candidateMarkedColumns = candidateMarkers,
+                h2KeyIndexTuples = h2KeyIndexTuples,
             )
             val uniqueKeys = captureUniqueKeys(
-                table = table,
-                columns = columns,
                 columnIds = byName,
-                columnObjects = columnObjectsByName,
-                tableKeys = tableKeys,
+                candidateMarkedColumns = candidateMarkers,
+                h2KeyIndexTuples = h2KeyIndexTuples,
+                tableKeys = uniqueEvidence.keysRequiringAuthorityCheck,
                 primaryKeys = primaryKeys,
-                indices = indexEvidence.indicesRequiringAuthorityCheck,
+                indices = uniqueEvidence.indicesRequiringAuthorityCheck,
             )
 
             ExportOutcome.Complete(
@@ -456,7 +456,7 @@ internal object JetBrainsDatabaseHost {
                         primaryKey = primaryKey,
                         uniqueKeys = uniqueKeys,
                         foreignKeys = Evidence.Known(FrozenList.copyOf(emptyList<ForeignKeyFact>())),
-                        unverifiedUniqueIndexes = indexEvidence.unverifiedUniqueIndexes,
+                        unverifiedUniqueCoverage = uniqueEvidence.unverifiedUniqueCoverage,
                     ),
                 )
             )
@@ -471,29 +471,71 @@ internal object JetBrainsDatabaseHost {
 
     /**
      * DatabaseTools exposes grouped table keys, per-column CANDIDATE_KEY attributes, and indices.
-     * We claim alternate-key uniqueness only when the first two sources agree. A unique index alone
-     * is not a proven global key: it may be filtered or expression-specific. When an uncorroborated
-     * index has a complete ordinary column set, preserve that set as *unverified coverage*, so
-     * only a matching FK tuple remains ambiguous. Unresolvable or expression-based indexes still
-     * fail the table-level authority check because their coverage cannot be trusted.
+     * A grouped key needs candidate marks or dialect-specific corroboration. A complete but
+     * unverified tuple still bounds what the key could make unique. Retain that tuple just like
+     * an uncorroborated ordinary unique index.
+     * Unresolvable keys or indexes, and expression-based indexes, remain subject to the
+     * table-level authority check because their coverage cannot be trusted.
      */
-    internal data class UniqueIndexPartition(
+    internal data class UniqueEvidencePartition(
+        val keysRequiringAuthorityCheck: List<DasTableKey>,
         val indicesRequiringAuthorityCheck: List<DasIndex>,
-        val unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact>,
+        val unverifiedUniqueCoverage: FrozenList<UnverifiedUniqueCoverageFact>,
     )
 
-    internal fun partitionUnverifiedUniqueIndexes(
+    // H2 introspects declared UNIQUE constraints as table keys with supporting indexes.
+    // The physical table model need not emit CANDIDATE_KEY column attributes. A matching
+    // ordinary index confirms the complete declared key tuple, but an index alone remains unsure.
+    internal fun h2UniqueIndexTuples(
+        dbms: Dbms,
+        indices: List<DasIndex>,
+        columnIds: Map<String, ColumnId>,
+    ): Set<Set<String>> =
+        if (dbms == Dbms.H2) {
+            indices.asSequence()
+                .filter { it.isUnique && !it.isFunctionBased }
+                .mapNotNull { index ->
+                    val names = index.columnsRef.names().toList()
+                    val tuple = names.toSet()
+                    tuple.takeIf { names.isNotEmpty() && it.size == names.size && names.all(columnIds::containsKey) }
+                }
+                .toSet()
+        } else {
+            emptySet()
+        }
+
+    private fun isCorroboratedKey(
+        names: List<String>,
+        candidateMarkedColumns: Set<String>,
+        h2KeyIndexTuples: Set<Set<String>>,
+    ): Boolean = names.all(candidateMarkedColumns::contains) || names.toSet() in h2KeyIndexTuples
+
+    internal fun partitionUniqueEvidence(
         indices: List<DasIndex>,
         tableKeys: List<DasTableKey>,
         columnIds: Map<String, ColumnId>,
         candidateMarkedColumns: Set<String> = emptySet(),
-    ): UniqueIndexPartition {
-        val groupedKeys = tableKeys.mapTo(linkedSetOf<Set<String>>()) {
-            it.columnsRef.names().toSet()
+        h2KeyIndexTuples: Set<Set<String>> = emptySet(),
+    ): UniqueEvidencePartition {
+        val remainingKeys = ArrayList<DasTableKey>(tableKeys.size)
+        val authorityGroups = linkedSetOf<Set<String>>()
+        val coveredByGroupedKeys = linkedSetOf<String>()
+        val candidates = linkedSetOf<UnverifiedUniqueCoverageFact>()
+        for (key in tableKeys) {
+            val names = key.columnsRef.names().toList()
+            val columnSet = names.toSet()
+            coveredByGroupedKeys += columnSet
+            val complete = names.isNotEmpty() && columnSet.size == names.size && names.all(columnIds::containsKey)
+            if (!complete || key.isPrimary || isCorroboratedKey(names, candidateMarkedColumns, h2KeyIndexTuples)) {
+                remainingKeys += key
+                if (complete) authorityGroups += columnSet
+            } else {
+                candidates += UnverifiedUniqueCoverageFact(
+                    FrozenList.copyOf(names.map(columnIds::getValue))
+                )
+            }
         }
-        val coveredByGroupedKeys = groupedKeys.flatten().toSet()
         val remaining = ArrayList<DasIndex>(indices.size)
-        val candidates = linkedSetOf<UnverifiedUniqueIndexFact>()
         for (index in indices) {
             if (!index.isUnique) {
                 remaining += index
@@ -503,12 +545,12 @@ internal object JetBrainsDatabaseHost {
             // Invalid column references cannot be localized. Preserve the existing fail-closed
             // authority check for this index instead of discarding evidence.
             if (names.isEmpty() || names.any { it !in columnIds } || names.toSet().size != names.size ||
-                names.toSet() in groupedKeys || index.isFunctionBased
+                names.toSet() in authorityGroups || index.isFunctionBased
             ) {
                 remaining += index
                 continue
             }
-            candidates += UnverifiedUniqueIndexFact(
+            candidates += UnverifiedUniqueCoverageFact(
                 FrozenList.copyOf(names.map { columnIds.getValue(it) })
             )
         }
@@ -520,19 +562,19 @@ internal object JetBrainsDatabaseHost {
             if (name !in coveredByGroupedKeys) {
                 val id = columnIds[name]
                     ?: continue // A missing source column is still caught by the table snapshot.
-                candidates += UnverifiedUniqueIndexFact(FrozenList.of(id))
+                candidates += UnverifiedUniqueCoverageFact(FrozenList.of(id))
             }
         }
-        return UniqueIndexPartition(
+        return UniqueEvidencePartition(
+            keysRequiringAuthorityCheck = Collections.unmodifiableList(remainingKeys),
             indicesRequiringAuthorityCheck = Collections.unmodifiableList(remaining),
-            unverifiedUniqueIndexes = FrozenList.copyOf(candidates),
+            unverifiedUniqueCoverage = FrozenList.copyOf(candidates),
         )
     }
-    private fun captureUniqueKeys(
-        table: DasTable,
-        columns: List<DasColumn>,
+    internal fun captureUniqueKeys(
         columnIds: Map<String, ColumnId>,
-        columnObjects: Map<String, DasColumn>,
+        candidateMarkedColumns: Set<String>,
+        h2KeyIndexTuples: Set<Set<String>>,
         tableKeys: List<DasTableKey>,
         primaryKeys: List<DasTableKey>,
         indices: List<DasIndex>,
@@ -553,12 +595,8 @@ internal object JetBrainsDatabaseHost {
             val names = key.columnsRef.names().toList()
             val ids = resolveKeyColumns(key, columnIds)
                 ?: return uniqueUnavailable("non-primary-table-key-column-unresolved")
-            if (names.any { name ->
-                    val column = columnObjects[name] ?: return@any true
-                    DasColumn.Attribute.CANDIDATE_KEY !in table.getColumnAttrs(column)
-                }
-            ) {
-                return uniqueUnavailable("non-primary-table-key-not-candidate-marked")
+            if (!isCorroboratedKey(names, candidateMarkedColumns, h2KeyIndexTuples)) {
+                return uniqueUnavailable("non-primary-table-key-not-corroborated")
             }
             provenGroups += names.toSet()
             facts += UniqueKeyFact(
@@ -568,7 +606,7 @@ internal object JetBrainsDatabaseHost {
         }
 
         // Candidate markers without a grouped table key are represented separately as
-        // unverified index coverage; absence of a proven key is not a non-unique claim.
+        // unverified coverage; absence of a proven key is not a non-unique claim.
 
         for (index in indices) {
             if (!index.isUnique) continue
@@ -742,7 +780,7 @@ internal object JetBrainsDatabaseHost {
         columns: Map<String, ColumnId>,
     ): List<ColumnId>? {
         val names = key.columnsRef.names().toList()
-        if (names.isEmpty()) return null
+        if (names.isEmpty() || names.toSet().size != names.size) return null
         val result = ArrayList<ColumnId>(names.size)
         for (name in names) {
             val id = columns[name] ?: return null

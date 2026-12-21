@@ -299,22 +299,22 @@ class SchemaSnapshotTest {
         val users = TableId(origin, "app", "sales", "users")
         val email = column(orders, "email", 0)
         val mutableColumns = mutableListOf(email.id)
-        val index = UnverifiedUniqueIndexFact(FrozenList.copyOf(mutableColumns))
+        val index = UnverifiedUniqueCoverageFact(FrozenList.copyOf(mutableColumns))
         val table = tableSnapshot(orders, frozenListOf(email)).copy(
-            unverifiedUniqueIndexes = frozenListOf(index),
+            unverifiedUniqueCoverage = frozenListOf(index),
         )
 
         mutableColumns.clear()
-        assertEquals(listOf(email.id), table.unverifiedUniqueIndexes.single().columns)
+        assertEquals(listOf(email.id), table.unverifiedUniqueCoverage.single().columns)
         assertThrows(IllegalArgumentException::class.java) {
             table.copy(
-                unverifiedUniqueIndexes = frozenListOf(
-                    UnverifiedUniqueIndexFact(frozenListOf(ColumnId(users, "email")))
+                unverifiedUniqueCoverage = frozenListOf(
+                    UnverifiedUniqueCoverageFact(frozenListOf(ColumnId(users, "email")))
                 )
             )
         }
         assertThrows(IllegalArgumentException::class.java) {
-            UnverifiedUniqueIndexFact(frozenListOf(email.id, email.id))
+            UnverifiedUniqueCoverageFact(frozenListOf(email.id, email.id))
         }
     }
 
@@ -334,11 +334,11 @@ class SchemaSnapshotTest {
         )
         assertEquals(
             FrozenList::class.java,
-            UnverifiedUniqueIndexFact::class.java.getDeclaredField("columns").type,
+            UnverifiedUniqueCoverageFact::class.java.getDeclaredField("columns").type,
         )
         assertEquals(
             FrozenList::class.java,
-            TableSnapshot::class.java.getDeclaredField("unverifiedUniqueIndexes").type,
+            TableSnapshot::class.java.getDeclaredField("unverifiedUniqueCoverage").type,
         )
         assertEquals(
             FrozenList::class.java,
@@ -381,7 +381,7 @@ class SchemaSnapshotTest {
             ColumnSnapshot::class.java,
             PrimaryKeyFact::class.java,
             UniqueKeyFact::class.java,
-            UnverifiedUniqueIndexFact::class.java,
+            UnverifiedUniqueCoverageFact::class.java,
             RelationProvenance::class.java,
             TableReferenceEvidence::class.java,
             ForeignKeyColumnMapping::class.java,

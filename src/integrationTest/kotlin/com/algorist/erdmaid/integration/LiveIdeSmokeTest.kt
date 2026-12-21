@@ -109,11 +109,13 @@ private fun Driver.clipboardText(): String? =
 /**
  * Real-process release acceptance slice.
  *
- * The fixture deliberately includes an unrelated UNIQUE index on ERDMAID_ORDERS.NOTE. A successful export
- * therefore proves the #238 fix through the actual Database Tools metadata path while the visible
+ * The fixtures include an unrelated UNIQUE index on NOTE (#238) and an H2 grouped UNIQUE on
+ * (USER_ID, NOTE) that does not make the USER_ID FK unique (#289). Successful export exercises
+ * the actual Database Tools metadata path while the visible
  * SQL identifiers and popup gesture simultaneously cover the #234 readability and #237 eligibility
  * regressions. Unit tests still own exhaustive semantic truth tables; this test owns the real IDE
- * process, Database tool-window selection, popup action and IDE clipboard boundary.
+ * process, Database tool-window selection, popup action and IDE clipboard boundary. An H2 fixture
+ * with both the composite UNIQUE and an independent UNIQUE on USER_ID must export ONE.
  */
 class LiveIdeSmokeTest {
     private val pluginPath = pathOf(System.getProperty("path.to.build.plugin")).toAbsolutePath()
@@ -127,6 +129,7 @@ class LiveIdeSmokeTest {
             projectDirectory = projectDirectory,
             ideInfo = IdeInfo.IdeaUltimate,
             productLabel = "IDEA_ULTIMATE",
+            expectedProductCode = "IU",
             ensureActivation = ::ensureUltimateActivation,
         )
     }
@@ -139,7 +142,9 @@ class LiveIdeSmokeTest {
             projectDirectory = projectDirectory,
             ideInfo = IdeInfo.DataGrip,
             productLabel = "DATAGRIP",
+            expectedProductCode = "DB",
             ensureActivation = ::ensureDataGripActivation,
+            verifyShopCompositeUnique = true,
         )
     }
 
@@ -147,7 +152,9 @@ class LiveIdeSmokeTest {
         projectDirectory: Path,
         ideInfo: IdeInfo,
         productLabel: String,
+        expectedProductCode: String,
         ensureActivation: (com.intellij.ide.starter.ide.IDETestContext, Path) -> Unit,
+        verifyShopCompositeUnique: Boolean = false,
     ) {
         Files.writeString(
             projectDirectory.resolve("README.md"),
@@ -198,15 +205,17 @@ class LiveIdeSmokeTest {
                         installedPlugin.getVersion(),
                         "live IDEA must load the exact packaged plugin version",
                     )
-                    println(
-                        "ERDMAID_E2E_PLUGIN id=com.algorist.erdmaid version=${installedPlugin.getVersion()} " +
-                            "fixture_revision=$FIXTURE_REVISION",
-                    )
                     val applicationInfo = service<ApplicationInfoRef>()
+                    val actualProductCode = applicationInfo.getBuild().asString().substringBefore('-')
+                    assertEquals(expectedProductCode, actualProductCode, "Starter must launch the intended IDE product")
                     assertEquals(
                         IDE_RELEASE,
                         applicationInfo.getFullVersion(),
-                        "Starter must launch the exact maintained IDEA release",
+                        "Starter must launch the exact maintained IDE release",
+                    )
+                    println(
+                        "ERDMAID_E2E_PLUGIN id=com.algorist.erdmaid version=${installedPlugin.getVersion()} " +
+                            "fixture_revision=$FIXTURE_REVISION product=$actualProductCode",
                     )
                     println(
                         "ERDMAID_E2E_HOST product=$productLabel " +
@@ -251,7 +260,7 @@ class LiveIdeSmokeTest {
                     // Tables-group scenario. Remove it after the negative proof and synchronize
                     // the actual Database Tools tree before exporting the whole group.
                     h2.dropCompositeNullableTable()
-                    refreshH2DataSourceAfterFixtureChange()
+                    refreshH2DataSourceAfterFixtureChange(removedTable = H2_COMPOSITE_OPTIONAL_TABLE)
                     assertSelfReferenceH2Scenario()
                     assertIdentifyingOneToZeroOrOneH2Scenario()
                     assertSelectedSubgraphH2Scenario()
@@ -259,6 +268,23 @@ class LiveIdeSmokeTest {
                     assertDuplicateNamesAcrossSchemasH2Scenario()
                     assertQuotedCaseSensitiveH2Scenario()
                     assertViewOnlyActionSuppressed()
+                    // Only now add the singleton UNIQUE. Keep it out of the whole Tables-group case.
+                    h2.createIndependentSingletonUniqueTable()
+                    refreshH2DataSourceAfterFixtureChange(expectedTable = H2_SINGLETON_UNIQUE_ORDERS_TABLE)
+                    assertRelevantUniqueNeverClaimsMany(
+                        dataSourceName = H2_DRIVER_NAME,
+                        ordersTable = H2_SINGLETON_UNIQUE_ORDERS_TABLE,
+                        usersTable = H2_USERS_TABLE,
+                        sentinel = "ERDMAID_E2E_H2_GROUPED_AND_SINGLETON_UNIQUE",
+                        requirePublishedOne = true,
+                    )
+
+                    if (verifyShopCompositeUnique) {
+                        // Add the four-table reproduction after the existing PUBLIC group proof.
+                        h2.createShopCompositeUniqueSchema()
+                        refreshH2DataSourceAfterFixtureChange(expectedTable = H2_SHOP_ORDER_ITEMS)
+                        assertShopCompositeUniqueH2Scenario()
+                    }
 
                     createDataSourceThroughDatabaseTools(
                         dataSourceType = "SQLite",
@@ -286,7 +312,12 @@ class LiveIdeSmokeTest {
                         "unchanged SQLite Database Tools selection must export byte-identical Mermaid text",
                     )
 
-                    assertRelevantUniqueSQLiteNeverClaimsMany()
+                    assertRelevantUniqueNeverClaimsMany(
+                        dataSourceName = SQLITE_DRIVER_NAME,
+                        ordersTable = SQLITE_RELEVANT_ORDERS_TABLE,
+                        usersTable = SQLITE_RELEVANT_USERS_TABLE,
+                        sentinel = "ERDMAID_E2E_SQLITE_RELEVANT_UNIQUE",
+                    )
                     assertMixedViewSelectionFailsClosed()
                     assertCrossDataSourceSelectionFailsClosed()
                 }
@@ -631,7 +662,10 @@ class LiveIdeSmokeTest {
         )
     }
 
-    private fun Driver.refreshH2DataSourceAfterFixtureChange() {
+    private fun Driver.refreshH2DataSourceAfterFixtureChange(
+        expectedTable: String = H2_ACCOUNT_TABLE,
+        removedTable: String? = null,
+    ) {
         val databaseTree = currentDatabaseTree()
         val sources = databaseTree.collectExpandedPaths().filter { path ->
             path.path.last().matchesDatabaseTreeLabel(H2_DRIVER_NAME)
@@ -657,14 +691,14 @@ class LiveIdeSmokeTest {
                 )
             }
         }
-        expandDatabaseTreeContainers(databaseTree, H2_DRIVER_NAME, setOf(H2_ACCOUNT_TABLE))
+        expandDatabaseTreeContainers(databaseTree, H2_DRIVER_NAME, setOf(expectedTable))
         waitFor(
-            message = "removed negative fixture is absent from synchronized PUBLIC tables",
+            message = "updated fixture is reflected in synchronized PUBLIC tables",
             timeout = 2.minutes,
         ) {
             val visible = databaseTree.collectExpandedPaths()
-            visible.any { it.path.last().matchesDatabaseTreeLabel(H2_ACCOUNT_TABLE) } &&
-                visible.none { it.path.last().matchesDatabaseTreeLabel(H2_COMPOSITE_OPTIONAL_TABLE) }
+            visible.any { it.path.last().matchesDatabaseTreeLabel(expectedTable) } &&
+                (removedTable == null || visible.none { it.path.last().matchesDatabaseTreeLabel(removedTable) })
         }
     }
 
@@ -1004,18 +1038,23 @@ class LiveIdeSmokeTest {
         return line.trimStart().substringBefore("[")
     }
 
-    private fun Driver.assertRelevantUniqueSQLiteNeverClaimsMany() {
+    private fun Driver.assertRelevantUniqueNeverClaimsMany(
+        dataSourceName: String,
+        ordersTable: String,
+        usersTable: String,
+        sentinel: String,
+        requirePublishedOne: Boolean = false,
+    ) {
         expireNotifications()
-        val sentinel = "ERDMAID_E2E_SQLITE_RELEVANT_UNIQUE"
         copyThroughIde(sentinel)
         invokeExportThroughDatabasePopup(
-            dataSourceName = SQLITE_DRIVER_NAME,
-            selectedObjects = setOf(SQLITE_RELEVANT_ORDERS_TABLE, SQLITE_RELEVANT_USERS_TABLE),
-            rightClickName = SQLITE_RELEVANT_ORDERS_TABLE,
+            dataSourceName = dataSourceName,
+            selectedObjects = setOf(ordersTable, usersTable),
+            rightClickName = ordersTable,
         )
 
         waitFor(
-            message = "relevant SQLite UNIQUE reaches a bounded terminal erdMaid outcome",
+            message = "relevant UNIQUE for $dataSourceName reaches a bounded terminal erdMaid outcome",
             timeout = 2.minutes,
         ) {
             getNotifications().any { notification ->
@@ -1035,6 +1074,8 @@ class LiveIdeSmokeTest {
         }
 
         if (terminal.getContent().contains("mermaid-cardinality-unavailable")) {
+            println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=UNAVAILABLE")
+            assertFalse(requirePublishedOne, "declared H2 singleton UNIQUE with exact backing evidence must export ONE")
             assertEquals(
                 sentinel,
                 clipboardText(),
@@ -1044,10 +1085,10 @@ class LiveIdeSmokeTest {
         }
 
         val document = waitForClipboardDocument(sentinel)
-        println("ERDMAID_E2E_DOCUMENT_BEGIN datasource=$SQLITE_DRIVER_NAME sentinel=$sentinel")
+        println("ERDMAID_E2E_DOCUMENT_BEGIN datasource=$dataSourceName sentinel=$sentinel")
         print(document)
         if (!document.endsWith("\n")) println()
-        println("ERDMAID_E2E_DOCUMENT_END datasource=$SQLITE_DRIVER_NAME sentinel=$sentinel")
+        println("ERDMAID_E2E_DOCUMENT_END datasource=$dataSourceName sentinel=$sentinel")
         val edge = document.lineSequence().single { line ->
             line.contains("physical:") && line.contains("||..o|")
         }
@@ -1059,6 +1100,7 @@ class LiveIdeSmokeTest {
             document.contains(" ||..o{ ") || document.contains(" |o..o{ "),
             "relevant UNIQUE must never be generalized to a MANY child multiplicity",
         )
+        println("ERDMAID_E2E_UNIQUE_OUTCOME datasource=$dataSourceName sentinel=$sentinel result=ONE")
     }
 
     private fun Driver.assertMixedViewSelectionFailsClosed() {
@@ -1129,6 +1171,54 @@ class LiveIdeSmokeTest {
             assertTrue(position > previous, "column $column must preserve authoritative source order")
             previous = position
         }
+    }
+
+    private fun Driver.assertShopCompositeUniqueH2Scenario() {
+        val ordersUsers = H2_SHOP_ORDERS_CUSTOMERS_FK to (H2_SHOP_CUSTOMERS to H2_SHOP_ORDERS)
+        val itemsOrders = H2_SHOP_ITEMS_ORDERS_FK to (H2_SHOP_ORDERS to H2_SHOP_ORDER_ITEMS)
+        val itemsProducts = H2_SHOP_ITEMS_PRODUCTS_FK to (H2_SHOP_PRODUCTS to H2_SHOP_ORDER_ITEMS)
+
+        fun assertExport(selection: Set<String>, sentinel: String, vararg expected: Pair<String, Pair<String, String>>) {
+            val document = exportSelectedTables(
+                dataSourceName = H2_DRIVER_NAME,
+                selectedTables = selection,
+                sentinel = sentinel,
+                rightClickName = H2_SHOP_ORDER_ITEMS,
+            )
+            assertEquals(
+                selection.sorted(),
+                document.lineSequence()
+                    .filter { it.contains("[\"") && it.endsWith("\"] {") }
+                    .map { it.substringAfter("[\"").substringBefore("\"] {") }
+                    .sorted()
+                    .toList(),
+                "$sentinel: each selected table must be published exactly once and no other table may be included",
+            )
+            selection.forEach { table ->
+                assertEquals("e_PUBLIC_$table", entityIdForLabel(document, table),
+                    "$sentinel: ordinary identifiers should use readable schema/table tokens")
+            }
+            val physicalEdges = document.lineSequence().map(String::trimStart)
+                .filter { " : \"physical:" in it }.toList()
+            assertEquals(
+                expected.map { (fk, endpoints) ->
+                    val (parent, child) = endpoints
+                    val parentId = entityIdForLabel(document, parent)
+                    val childId = entityIdForLabel(document, child)
+                    "$parentId ||..o{ $childId : \"physical:$fk\""
+                }.sorted(),
+                physicalEdges.sorted(),
+                "$sentinel: each selected physical FK must have the exact endpoints and a MANY child maximum",
+            )
+        }
+
+        assertExport(setOf(H2_SHOP_ORDERS, H2_SHOP_ORDER_ITEMS), "ERDMAID_E2E_H2_SHOP_ORDER_ITEMS_ORDERS", itemsOrders)
+        assertExport(setOf(H2_SHOP_PRODUCTS, H2_SHOP_ORDER_ITEMS), "ERDMAID_E2E_H2_SHOP_ORDER_ITEMS_PRODUCTS", itemsProducts)
+        assertExport(
+            setOf(H2_SHOP_CUSTOMERS, H2_SHOP_ORDERS, H2_SHOP_PRODUCTS, H2_SHOP_ORDER_ITEMS),
+            "ERDMAID_E2E_H2_SHOP_ALL_FOUR",
+            ordersUsers, itemsOrders, itemsProducts,
+        )
     }
 
     private fun Driver.exportUnrelatedUniqueScenario(
@@ -1462,19 +1552,22 @@ class LiveIdeSmokeTest {
                 "authoritatively absent SQLite TEXT length must not be fabricated as zero",
             )
         }
+        val ordersId = entityIdForLabel(document, ordersTable)
+        val usersId = entityIdForLabel(document, usersTable)
+        val physicalEdges = document.lineSequence().map(String::trimStart)
+            .filter { " : \"physical:" in it }.toList()
+        val edge = physicalEdges.singleOrNull()
+        assertEquals(
+            "$usersId ||..o{ $ordersId",
+            edge?.substringBefore(" : "),
+            "The selected USER_ID physical FK must have exact endpoints and a MANY child maximum for $dataSourceName",
+        )
         if (expectedFkName != null) {
-            assertTrue(
-                expectedFkName in document,
-                "named physical FK must survive $dataSourceName capture and Mermaid serialization",
-            )
+            assertEquals("\"physical:$expectedFkName\"", edge?.substringAfter(" : "))
         }
         assertTrue(
             "%% FK: physical" in document,
             "real physical relation annotation must be present for $dataSourceName",
-        )
-        assertTrue(
-            " ||..o{ " in document,
-            "unrelated UNIQUE(NOTE) must not collapse the USER_ID FK to one-to-one for $dataSourceName",
         )
         assertFalse(
             Regex("""\bc_[A-Za-z0-9_]""").containsMatchIn(document),
@@ -1568,6 +1661,7 @@ class LiveIdeSmokeTest {
                       ID BIGINT PRIMARY KEY,
                       USER_ID BIGINT NOT NULL,
                       NOTE VARCHAR(255),
+                      CONSTRAINT UK_ERDMAID_H2_ORDERS_USER_NOTE UNIQUE (USER_ID, NOTE),
                       CONSTRAINT $H2_FK_NAME
                         FOREIGN KEY (USER_ID) REFERENCES $H2_USERS_TABLE(ID)
                     )
@@ -1715,6 +1809,62 @@ class LiveIdeSmokeTest {
             }
         }
 
+        fun createShopCompositeUniqueSchema() {
+            keeper.createStatement().use { statement ->
+                statement.execute("CREATE TABLE $H2_SHOP_CUSTOMERS (CUSTOMER_ID BIGINT PRIMARY KEY)")
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SHOP_ORDERS (
+                      ORDER_ID BIGINT PRIMARY KEY,
+                      CUSTOMER_ID BIGINT NOT NULL,
+                      CONSTRAINT $H2_SHOP_ORDERS_CUSTOMERS_FK
+                        FOREIGN KEY (CUSTOMER_ID) REFERENCES $H2_SHOP_CUSTOMERS(CUSTOMER_ID)
+                    )
+                    """.trimIndent(),
+                )
+                statement.execute("CREATE TABLE $H2_SHOP_PRODUCTS (PRODUCT_ID BIGINT PRIMARY KEY)")
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SHOP_ORDER_ITEMS (
+                      ITEM_ID BIGINT PRIMARY KEY,
+                      ORDER_ID BIGINT NOT NULL,
+                      PRODUCT_ID BIGINT NOT NULL,
+                      QUANTITY INTEGER NOT NULL,
+                      UNIQUE (ORDER_ID, PRODUCT_ID),
+                      CONSTRAINT $H2_SHOP_ITEMS_ORDERS_FK
+                        FOREIGN KEY (ORDER_ID) REFERENCES $H2_SHOP_ORDERS(ORDER_ID),
+                      CONSTRAINT $H2_SHOP_ITEMS_PRODUCTS_FK
+                        FOREIGN KEY (PRODUCT_ID) REFERENCES $H2_SHOP_PRODUCTS(PRODUCT_ID)
+                    )
+                    """.trimIndent(),
+                )
+                // Each member independently admits multiple child rows; the pair stays unique.
+                statement.execute("INSERT INTO $H2_SHOP_CUSTOMERS VALUES (1)")
+                statement.execute("INSERT INTO $H2_SHOP_ORDERS VALUES (101, 1), (102, 1)")
+                statement.execute("INSERT INTO $H2_SHOP_PRODUCTS VALUES (201), (202)")
+                statement.execute(
+                    "INSERT INTO $H2_SHOP_ORDER_ITEMS VALUES (1, 101, 201, 1), (2, 101, 202, 1), (3, 102, 201, 2)",
+                )
+            }
+        }
+
+        fun createIndependentSingletonUniqueTable() {
+            keeper.createStatement().use { statement ->
+                statement.execute(
+                    """
+                    CREATE TABLE $H2_SINGLETON_UNIQUE_ORDERS_TABLE (
+                      ID BIGINT PRIMARY KEY,
+                      USER_ID BIGINT NOT NULL,
+                      NOTE VARCHAR(255),
+                      UNIQUE (USER_ID, NOTE),
+                      UNIQUE (USER_ID),
+                      FOREIGN KEY (USER_ID) REFERENCES $H2_USERS_TABLE(ID)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun dropCompositeNullableTable() {
             keeper.createStatement().use { statement ->
                 statement.execute("DROP TABLE $H2_COMPOSITE_OPTIONAL_TABLE")
@@ -1797,15 +1947,28 @@ class LiveIdeSmokeTest {
     }
 
     private companion object {
-        const val IDE_RELEASE = "2026.3"
-        const val FIXTURE_REVISION = "idea-datagrip-263-h2-sqlite-v8"
+        private val starterFixture = java.util.Properties().apply {
+            val resource = checkNotNull(LiveIdeSmokeTest::class.java.getResourceAsStream("/starter-fixture.properties"))
+            resource.use { load(it) }
+        }
+        val IDE_RELEASE: String = checkNotNull(starterFixture.getProperty("ide_release"))
+        val FIXTURE_REVISION: String = checkNotNull(starterFixture.getProperty("fixture_revision"))
         const val H2_DRIVER_NAME = "erdMaid H2 2.5.252"
         const val H2_PASSWORD = "erdmaid-e2e"
         const val SQLITE_DRIVER_NAME = "erdMaid SQLite 3.54.1.0"
         const val EXPORT_ACTION_TEXT = "Export as Mermaid ERD (erdMaid)"
 
+        const val H2_SHOP_CUSTOMERS = "ERDMAID_SHOP_CUSTOMERS"
+        const val H2_SHOP_ORDERS = "ERDMAID_SHOP_ORDERS"
+        const val H2_SHOP_PRODUCTS = "ERDMAID_SHOP_PRODUCTS"
+        const val H2_SHOP_ORDER_ITEMS = "ERDMAID_SHOP_ORDER_ITEMS"
+        const val H2_SHOP_ORDERS_CUSTOMERS_FK = "FK_ERDMAID_SHOP_ORDERS_CUSTOMERS"
+        const val H2_SHOP_ITEMS_ORDERS_FK = "FK_ERDMAID_SHOP_ITEMS_ORDERS"
+        const val H2_SHOP_ITEMS_PRODUCTS_FK = "FK_ERDMAID_SHOP_ITEMS_PRODUCTS"
+
         const val H2_USERS_TABLE = "ERDMAID_H2_USERS"
         const val H2_ORDERS_TABLE = "ERDMAID_H2_ORDERS"
+        const val H2_SINGLETON_UNIQUE_ORDERS_TABLE = "ERDMAID_H2_UNIQUE_ORDERS"
         const val H2_FK_NAME = "FK_ERDMAID_H2_ORDERS_USERS"
         const val H2_ACCOUNT_TABLE = "ERDMAID_ACCOUNT"
         const val H2_PURCHASE_ORDER_TABLE = "ERDMAID_PURCHASE_ORDER"

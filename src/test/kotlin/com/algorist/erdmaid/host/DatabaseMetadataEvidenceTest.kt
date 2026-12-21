@@ -6,6 +6,7 @@ import com.algorist.erdmaid.core.FrozenList
 import com.algorist.erdmaid.core.OriginId
 import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.UniqueKeyFact
+import com.intellij.database.Dbms
 import com.intellij.database.model.DasColumn
 import com.intellij.database.model.DasIndex
 import com.intellij.database.model.DasTable
@@ -74,7 +75,7 @@ class DatabaseMetadataEvidenceTest {
             primaryKeys = emptyList(),
         )
 
-        assertUnavailable(result, "non-primary-table-key-not-candidate-marked")
+        assertUnavailable(result, "non-primary-table-key-not-corroborated")
     }
 
     @Test
@@ -83,7 +84,7 @@ class DatabaseMetadataEvidenceTest {
         val id = ColumnId(tableId, "email")
         val table = table(mapOf("email" to setOf(DasColumn.Attribute.CANDIDATE_KEY)))
         val ids = mapOf("email" to id)
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = emptyList(),
             tableKeys = emptyList(),
             columnIds = ids,
@@ -91,7 +92,7 @@ class DatabaseMetadataEvidenceTest {
         )
         assertEquals(
             listOf(listOf(id)),
-            partition.unverifiedUniqueIndexes.map { it.columns.toList() },
+            partition.unverifiedUniqueCoverage.map { it.columns.toList() },
         )
 
         val result = invokeCaptureUniqueKeys(
@@ -156,7 +157,7 @@ class DatabaseMetadataEvidenceTest {
             "email" to ColumnId(tableId, "email"),
         )
         val index = index(unique = true, functionBased = false, "email")
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = listOf(index),
             tableKeys = emptyList(),
             columnIds = ids,
@@ -165,7 +166,7 @@ class DatabaseMetadataEvidenceTest {
         assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
         assertEquals(
             listOf(listOf(ids.getValue("email"))),
-            partition.unverifiedUniqueIndexes.map { it.columns.toList() },
+            partition.unverifiedUniqueCoverage.map { it.columns.toList() },
         )
 
         val table = table(mapOf("parent_id" to emptySet(), "email" to emptySet()))
@@ -188,7 +189,7 @@ class DatabaseMetadataEvidenceTest {
             "parent_id" to ColumnId(tableId, "parent_id"),
             "email" to ColumnId(tableId, "email"),
         )
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = listOf(index(unique = true, functionBased = false, "email")),
             tableKeys = emptyList(),
             columnIds = ids,
@@ -197,14 +198,14 @@ class DatabaseMetadataEvidenceTest {
         assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
         assertEquals(
             listOf(listOf(ids.getValue("email"))),
-            partition.unverifiedUniqueIndexes.map { it.columns.toList() }.distinct(),
+            partition.unverifiedUniqueCoverage.map { it.columns.toList() }.distinct(),
         )
     }
 
     @Test
     fun `relevant plain unique index is retained as unverified instead of inventing a key`() {
         val ids = mapOf("parent_id" to ColumnId(tableId, "parent_id"))
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = listOf(index(unique = true, functionBased = false, "parent_id")),
             tableKeys = emptyList(),
             columnIds = ids,
@@ -213,8 +214,128 @@ class DatabaseMetadataEvidenceTest {
         assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
         assertEquals(
             listOf(listOf(ids.getValue("parent_id"))),
-            partition.unverifiedUniqueIndexes.map { it.columns.toList() },
+            partition.unverifiedUniqueCoverage.map { it.columns.toList() },
         )
+    }
+
+    @Test
+    fun `uncorroborated grouped composite key retains its exact tuple instead of poisoning all relations`() {
+        val orderId = ColumnId(tableId, "order_id")
+        val productId = ColumnId(tableId, "product_id")
+        val grouped = tableKey("uk_order_products", primary = false, "order_id", "product_id")
+        val backing = index(unique = true, functionBased = false, "order_id", "product_id")
+
+        val evidence = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices = listOf(backing),
+            tableKeys = listOf(grouped),
+            columnIds = mapOf("order_id" to orderId, "product_id" to productId),
+            candidateMarkedColumns = setOf("order_id"),
+        )
+
+        assertEquals(listOf(listOf(orderId, productId)), evidence.unverifiedUniqueCoverage.map { it.columns.toList() })
+        assertTrue(evidence.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(evidence.indicesRequiringAuthorityCheck.isEmpty())
+    }
+
+    @Test
+    fun `unresolved or duplicate grouped key column references stay fail-closed`() {
+        val id = ColumnId(tableId, "parent_id")
+        val missing = tableKey("uk_missing", primary = false, "unknown")
+        val duplicate = tableKey("uk_duplicate", primary = false, "parent_id", "parent_id")
+        val evidence = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices = emptyList(),
+            tableKeys = listOf(missing, duplicate),
+            columnIds = mapOf("parent_id" to id),
+        )
+
+        assertTrue(evidence.unverifiedUniqueCoverage.isEmpty())
+        assertEquals(2, evidence.keysRequiringAuthorityCheck.size)
+        assertTrue(evidence.keysRequiringAuthorityCheck[0] === missing)
+        assertTrue(evidence.keysRequiringAuthorityCheck[1] === duplicate)
+    }
+
+    @Test
+    fun `H2 declared key and exact ordinary unique index prove tuple without candidate markers`() {
+        val ids = listOf("parent_id", "note").associateWith { ColumnId(tableId, it) }
+        val composite = tableKey("uk_composite", primary = false, "parent_id", "note")
+        val singleton = tableKey("uk_singleton", primary = false, "parent_id")
+        val indices = listOf(
+            index(unique = true, functionBased = false, "note", "parent_id"),
+            index(unique = true, functionBased = false, "parent_id"),
+        )
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, indices, ids)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices, listOf(composite, singleton), ids, h2KeyIndexTuples = tuples,
+        )
+        assertTrue(partition.unverifiedUniqueCoverage.isEmpty())
+        val known = JetBrainsDatabaseHost.captureUniqueKeys(
+            ids, emptySet(), tuples, partition.keysRequiringAuthorityCheck, emptyList(),
+            partition.indicesRequiringAuthorityCheck,
+        )
+        assertTrue(known is Evidence.Known)
+        assertEquals(
+            listOf(listOf(ids.getValue("parent_id"), ids.getValue("note")), listOf(ids.getValue("parent_id"))),
+            (known as Evidence.Known).value.map { it.columns.toList() },
+        )
+    }
+
+    @Test
+    fun `alternative corroboration rejects non H2 and invalid or missing exact evidence`() {
+        val ids = listOf("parent_id", "note").associateWith { ColumnId(tableId, it) }
+        val singleton = tableKey("uk_singleton", primary = false, "parent_id")
+        val compositeIndex = index(unique = true, functionBased = false, "parent_id", "note")
+        assertTrue(JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.UNKNOWN, listOf(compositeIndex), ids).isEmpty())
+        assertTrue(
+            JetBrainsDatabaseHost.h2UniqueIndexTuples(
+                Dbms.H2,
+                listOf(
+                    index(unique = true, functionBased = true, "parent_id"),
+                    index(unique = false, functionBased = false, "parent_id"),
+                    index(unique = true, functionBased = false, "parent_id", "parent_id"),
+                    index(unique = true, functionBased = false, "missing"),
+                    index(unique = true, functionBased = false),
+                ),
+                ids,
+            ).isEmpty()
+        )
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, listOf(compositeIndex), ids)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            listOf(compositeIndex), listOf(singleton), ids, h2KeyIndexTuples = tuples,
+        )
+        assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(partition.unverifiedUniqueCoverage.any { it.columns.toList() == listOf(ids.getValue("parent_id")) })
+    }
+
+    @Test
+    fun `H2 singleton unique index without a declaration remains unverified`() {
+        val id = ColumnId(tableId, "parent_id")
+        val ids = mapOf("parent_id" to id)
+        val indices = listOf(index(unique = true, functionBased = false, "parent_id"))
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, indices, ids)
+        assertEquals(setOf(setOf("parent_id")), tuples)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices, emptyList(), ids, h2KeyIndexTuples = tuples,
+        )
+
+        assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
+        assertEquals(listOf(id), partition.unverifiedUniqueCoverage.single().columns.toList())
+    }
+
+    @Test
+    fun `H2 composite unique index without a declaration remains unverified`() {
+        val ids = listOf("parent_id", "note").associateWith { ColumnId(tableId, it) }
+        val indices = listOf(index(unique = true, functionBased = false, "parent_id", "note"))
+        val tuples = JetBrainsDatabaseHost.h2UniqueIndexTuples(Dbms.H2, indices, ids)
+        assertEquals(setOf(setOf("parent_id", "note")), tuples)
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
+            indices, emptyList(), ids, h2KeyIndexTuples = tuples,
+        )
+
+        assertTrue(partition.keysRequiringAuthorityCheck.isEmpty())
+        assertTrue(partition.indicesRequiringAuthorityCheck.isEmpty())
+        assertEquals(listOf(ids.getValue("parent_id"), ids.getValue("note")),
+            partition.unverifiedUniqueCoverage.single().columns.toList())
     }
 
     @Test
@@ -222,13 +343,13 @@ class DatabaseMetadataEvidenceTest {
         val ids = mapOf("parent_id" to ColumnId(tableId, "parent_id"))
         val functionIndex = index(unique = true, functionBased = true, "parent_id")
         val missingColumn = index(unique = true, functionBased = false, "unknown")
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = listOf(functionIndex, missingColumn),
             tableKeys = emptyList(),
             columnIds = ids,
         )
 
-        assertTrue(partition.unverifiedUniqueIndexes.isEmpty())
+        assertTrue(partition.unverifiedUniqueCoverage.isEmpty())
         assertEquals(2, partition.indicesRequiringAuthorityCheck.size)
         // These IntelliJ API proxies deliberately do not implement value equality.
         // Verify exact object identity and iteration order, not proxy.equals().
@@ -241,13 +362,15 @@ class DatabaseMetadataEvidenceTest {
         val ids = mapOf("email" to ColumnId(tableId, "email"))
         val key = tableKey("uk_users_email", primary = false, "email")
         val index = index(unique = true, functionBased = false, "email")
-        val partition = JetBrainsDatabaseHost.partitionUnverifiedUniqueIndexes(
+        val partition = JetBrainsDatabaseHost.partitionUniqueEvidence(
             indices = listOf(index),
             tableKeys = listOf(key),
             columnIds = ids,
+            candidateMarkedColumns = setOf("email"),
         )
 
-        assertTrue(partition.unverifiedUniqueIndexes.isEmpty())
+        assertTrue(partition.unverifiedUniqueCoverage.isEmpty())
+        assertTrue(partition.keysRequiringAuthorityCheck.single() === key)
         assertEquals(1, partition.indicesRequiringAuthorityCheck.size)
         assertTrue(partition.indicesRequiringAuthorityCheck.single() === index)
     }
@@ -400,7 +523,6 @@ class DatabaseMetadataEvidenceTest {
         )
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun invokeCaptureUniqueKeys(
         table: DasTable,
         columns: List<DasColumn>,
@@ -409,22 +531,17 @@ class DatabaseMetadataEvidenceTest {
         tableKeys: List<DasTableKey>,
         primaryKeys: List<DasTableKey>,
         indices: List<DasIndex> = emptyList(),
-    ): Evidence<FrozenList<UniqueKeyFact>> {
-        val method = JetBrainsDatabaseHost::class.java.declaredMethods.single {
-            it.name == "captureUniqueKeys"
-        }
-        method.isAccessible = true
-        return method.invoke(
-            JetBrainsDatabaseHost,
-            table,
-            columns,
-            columnIds,
-            columnObjects,
-            tableKeys,
-            primaryKeys,
-            indices,
-        ) as Evidence<FrozenList<UniqueKeyFact>>
-    }
+    ): Evidence<FrozenList<UniqueKeyFact>> =
+        JetBrainsDatabaseHost.captureUniqueKeys(
+            columnIds = columnIds,
+            candidateMarkedColumns = columns.filter {
+                it === columnObjects[it.name] && DasColumn.Attribute.CANDIDATE_KEY in table.getColumnAttrs(it)
+            }.mapTo(linkedSetOf()) { it.name },
+            h2KeyIndexTuples = emptySet(),
+            tableKeys = tableKeys,
+            primaryKeys = primaryKeys,
+            indices = indices,
+        )
 
     @Suppress("UNCHECKED_CAST")
     private fun invokeReferencedOrigin(

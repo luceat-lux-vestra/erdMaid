@@ -67,11 +67,12 @@ jobs:
         with:
           cache-read-only: false
 
-      # Resolve and compile the build/test toolchains, but DO NOT execute
-      # product tests, Plugin Verifier, CodeQL, or publication a second time.
+      # Resolve the build toolchain and the complete Starter runtime artifacts;
+      # compiling integration sources only resolves the compile classpath.
+      # Do not execute product tests, Plugin Verifier, CodeQL, or publication.
       # Default-branch Gradle User Home entries are readable by future PRs.
       - name: Prime Gradle dependency and compiler caches
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon buildPlugin compileIntegrationTestKotlin
+          ./gradlew --no-daemon buildPlugin compileIntegrationTestKotlin resolveStarterRuntimeClasspath

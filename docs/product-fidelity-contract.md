@@ -56,7 +56,7 @@ One export contains exactly one datasource/origin. Canonical identity therefore 
 | Primary key existence and ordered columns | **Structural** | Known-none and unavailable are distinct. Never infer keys from names. |
 | Foreign key existence and ordered mappings | **Structural** | Preserve ordered child/parent mappings and relation provenance. Known-none and unavailable are distinct. |
 | Nullability | **Semantic evidence** | Used only where authoritative evidence justifies a multiplicity rule. It is never generalized into unrelated referential-integrity semantics. |
-| Uniqueness | **Semantic evidence** | Used to derive relation maxima only when exact key/unique evidence supports the tuple claim. Unverified index or candidate-key coverage is not a proven unique key; it blocks a negative uniqueness claim only if its columns could constrain that relation tuple. Unresolvable or function-based index coverage remains unavailable. |
+| Uniqueness | **Semantic evidence** | Used to derive relation maxima only when exact key/unique evidence supports the tuple claim. Unverified index or candidate-key coverage is not a proven unique key; it blocks a negative uniqueness claim only if its columns could constrain that relation tuple. Unresolvable or function-based index coverage remains unavailable. A fully resolved declared key is corroborated when all its columns carry candidate-key markers. For H2, a matching ordinary unique index can alternatively corroborate that exact tuple when the markers are absent or incomplete; an index alone remains unproven. |
 | Default value | **No current Mermaid output claim** | Do not invent or expose a product promise without a contract revision. |
 
 Structural read failure cannot become a plausible complete diagram. Optional presentation metadata may be omitted only when absence is authoritative.
@@ -98,7 +98,7 @@ For the same authoritative snapshot plus the same options, output must be byte-i
 - Relation ordering is canonical from exact endpoints, provenance, ordered mappings, and stable relation identity/name where available.
 - Identifier comparison is locale-independent and exact; canonical identity is not case-folded or whitespace-normalized.
 - Display qualification is separate from canonical identity.
-- Rendered-name collisions fail closed before publication.
+- Collisions in final emitted entity IDs or display labels fail closed before publication. Distinct canonical objects must never be merged or renamed to make a diagram appear complete.
 - Duplicate canonical objects are normalized only when authoritative identity proves equivalence.
 
 ## Mermaid presentation boundary
@@ -154,6 +154,8 @@ Maintained binary inventory evidence establishes that virtual/external DatabaseT
 ## Baseline-scenario authority
 
 [`docs/product-baseline-scenarios.yaml`](product-baseline-scenarios.yaml) is the architecture-neutral falsification set for this contract. Implementations and evidence changes must evaluate each applicable scenario's explicit obligations rather than infer a uniform production data schema from the YAML.
+
+The H2 corroboration rule is a refinement under [product-policy authority #33](https://github.com/luceat-lux-vestra/erdMaid/issues/33), exercised by the exact-tuple and index-only controls in the baseline scenarios. A marker on a column already accounted for by a grouped key does not identify a separate singleton constraint. A standalone marker contributes unverified singleton coverage: it can block an otherwise negative uniqueness claim for a tuple it could constrain, but cannot prove uniqueness or override a proven key. Independently reported singleton key or index evidence is evaluated separately.
 
 A maintained architecture that cannot represent an applicable scenario is incomplete even if happy-path tests are green.
 

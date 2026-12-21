@@ -4,6 +4,7 @@ import com.algorist.erdmaid.core.ColumnId
 import com.algorist.erdmaid.core.CoreDiagnostic
 import com.algorist.erdmaid.core.Evidence
 import com.algorist.erdmaid.core.ExportOutcome
+import com.algorist.erdmaid.core.FrozenList
 import com.algorist.erdmaid.core.OptionalValue
 import com.algorist.erdmaid.core.OriginId
 import com.algorist.erdmaid.core.RelationProvenance
@@ -228,6 +229,81 @@ class MermaidTokenCompilerTest {
         } finally {
             Locale.setDefault(originalLocale)
         }
+    }
+
+    @Test
+    fun `readable ids use catalog only to separate repeated schema and table`() {
+        val first = tableId(name = "Users", catalog = "east", schema = "sales")
+        val second = tableId(name = "Users", catalog = "west", schema = "sales")
+        val ordinary = tableId(name = "Orders", catalog = "east", schema = "sales")
+        val graph = completeGraph(SchemaSnapshot(origin, frozenListOf(table(second), table(ordinary), table(first))))
+        val byTable = completeTokens(graph).entities.associateBy { it.tableId }
+
+        assertEquals("e_east_sales_Users", byTable.getValue(first).id)
+        assertEquals("e_west_sales_Users", byTable.getValue(second).id)
+        assertEquals("e_sales_Orders", byTable.getValue(ordinary).id)
+        assertEquals("east.sales.Users", byTable.getValue(first).alias)
+        assertEquals("Orders", byTable.getValue(ordinary).alias)
+    }
+
+    @Test
+    fun `normalized slugs and catalog shadowing get stable nonconflicting suffixes`() {
+        val plain = tableId(name = "OrderItems", schema = "PUBLIC")
+        val spaced = tableId(name = " A ", schema = "PUBLIC", catalog = "same")
+        val exact = tableId(name = "A", schema = "PUBLIC", catalog = "same")
+        val qualified = tableId(name = "T", schema = "s", catalog = "c")
+        val otherCatalog = tableId(name = "T", schema = "s", catalog = "d")
+        val shadowsQualified = tableId(name = "s_T", schema = "c")
+        val reservedLookalike = tableId(name = "_PUBLIC_A_1")
+        val unicode = tableId(name = "배송")
+        val plainFallback = tableId(name = "table")
+        val longA = tableId(name = "a".repeat(72) + "x")
+        val longB = tableId(name = "a".repeat(72) + "y")
+        val inputs = listOf(plain, spaced, exact, qualified, otherCatalog, shadowsQualified,
+            reservedLookalike, unicode, plainFallback, longA, longB)
+        fun tokenize(ids: List<TableId>) = completeTokens(
+            completeGraph(SchemaSnapshot(origin, FrozenList.copyOf(ids.map(::table)))),
+        )
+        val tokens = tokenize(inputs)
+        assertEquals(tokens, tokenize(inputs.reversed()))
+        val byTable = tokens.entities.associateBy { it.tableId }
+        assertEquals(inputs.size, tokens.entities.map { it.id }.distinct().size)
+        assertTrue(tokens.entities.all { it.id.matches(Regex("e_[A-Za-z0-9_]+")) })
+        assertEquals("e_PUBLIC_OrderItems", byTable.getValue(plain).id)
+        assertEquals("e__PUBLIC_A_1", byTable.getValue(spaced).id)
+        assertEquals("e__PUBLIC_A_2", byTable.getValue(exact).id)
+        assertEquals("e_PUBLIC_A_1", byTable.getValue(reservedLookalike).id)
+        assertTrue(byTable.getValue(qualified).id.startsWith("e__c_s_T_"))
+        assertTrue(byTable.getValue(shadowsQualified).id.startsWith("e__c_s_T_"))
+        assertEquals("e_d_s_T", byTable.getValue(otherCatalog).id)
+        assertEquals("배송", byTable.getValue(unicode).alias)
+        assertTrue(byTable.getValue(longA).id.length < 50)
+        assertTrue(byTable.getValue(longB).id.length < 50)
+    }
+
+    @Test
+    fun `each normalized collision retains its own canonical relationship endpoint`() {
+        val spaced = tableId(name = " A ")
+        val exact = tableId(name = "A")
+        val child = tableId(name = "Child")
+        fun relation(parent: TableId) = graphRelation(multiplicityRelation(
+            child = child,
+            parent = parent,
+            parentsPerChild = bounds(RelationMultiplicityMinimum.ONE, RelationMultiplicityMaximum.ONE),
+            childrenPerParent = bounds(RelationMultiplicityMinimum.ZERO, RelationMultiplicityMaximum.MANY),
+        ))
+        val graph = ErdGraph(
+            origin = origin,
+            tables = frozenListOf(
+                graphTable(spaced, TableQualificationIntent.UNQUALIFIED),
+                graphTable(exact, TableQualificationIntent.UNQUALIFIED),
+                graphTable(child, TableQualificationIntent.UNQUALIFIED),
+            ),
+            relations = frozenListOf(relation(spaced), relation(exact)),
+        )
+        val tokens = completeTokens(graph)
+        assertEquals(listOf("e__A_1", "e__A_2"), tokens.relationships.map { it.parentEntityId })
+        assertEquals(listOf("e_Child", "e_Child"), tokens.relationships.map { it.childEntityId })
     }
 
     @Test

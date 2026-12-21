@@ -41,8 +41,8 @@ class MermaidDocumentSerializerTest {
     private val origin = OriginId("o")
     private val parent = tableId("A")
     private val child = tableId("B")
-    private val parentId = "e_v6F_n_n_v41"
-    private val childId = "e_v6F_n_n_v42"
+    private val parentId = "e_A"
+    private val childId = "e_B"
 
     @Test
     fun `ordinary physical FK serializes one exact complete document`() {
@@ -141,9 +141,9 @@ class MermaidDocumentSerializerTest {
 
         assertEquals(
             """erDiagram
-    e_v6F_n_v7331_v54["s1.T"] {
+    e_s1_T["s1.T"] {
     }
-    e_v6F_n_v7332_v54["s2.T"] {
+    e_s2_T["s2.T"] {
     }
 """,
             complete(graph),
@@ -161,9 +161,9 @@ class MermaidDocumentSerializerTest {
         )
         assertEquals(
             """erDiagram
-    e_v6F_v6331_v73_v54["c1.s.T"] {
+    e_c1_s_T["c1.s.T"] {
     }
-    e_v6F_v6332_v73_v54["c2.s.T"] {
+    e_c2_s_T["c2.s.T"] {
     }
 """,
             complete(catalogGraph),
@@ -181,7 +181,7 @@ class MermaidDocumentSerializerTest {
 
         assertEquals(
             """erDiagram
-    e_v6F_n_n_v636C617373["class"] {
+    e_class["class"] {
     }
 """,
             complete(graph),
@@ -205,11 +205,11 @@ class MermaidDocumentSerializerTest {
 
         assertEquals(
             """erDiagram
-    e_v6F_n_n_v204120[" A "] {
+    e__A_1[" A "] {
     }
-    e_v6F_n_n_v41["A"] {
+    e__A_2["A"] {
     }
-    e_v6F_n_n_vEAB080["가"] {
+    e_table["가"] {
     }
 """,
             complete(graph),

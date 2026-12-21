@@ -115,14 +115,17 @@ data class UniqueKeyFact(
 }
 
 /**
- * An index flagged unique by the IDE whose global key semantics are *not* proven.
+ * A known column tuple that might be unique, without proof of global key semantics.
  *
- * It is not a UniqueKeyFact. An index on columns outside a relation's tuple cannot make that
- * tuple unique, while a possibly relevant index prevents a negative uniqueness claim.
- * Function-based or unresolvable indexes are not included: they keep unique-key metadata
- * unavailable because even their column coverage cannot be established.
+ * The host can obtain a tuple from a plain unique index, an uncorroborated grouped key,
+ * or a loose candidate-key marker. This is not a UniqueKeyFact. A tuple not contained in
+ * a relation's columns cannot make those columns unique. A potentially relevant tuple
+ * prevents a negative uniqueness claim.
+ *
+ * Function-based indexes and unresolvable metadata stay unavailable at table scope
+ * because their precise column coverage cannot be established.
  */
-data class UnverifiedUniqueIndexFact(
+data class UnverifiedUniqueCoverageFact(
     val columns: FrozenList<ColumnId>,
 ) {
     init {
@@ -203,8 +206,8 @@ data class TableSnapshot(
     /** Known(frozenListOf()) means the table is authoritatively known to have no foreign keys. */
     val foreignKeys: Evidence<FrozenList<ForeignKeyFact>>,
     /** Known index column sets that might (but do not yet prove) additional uniqueness. */
-    val unverifiedUniqueIndexes: FrozenList<UnverifiedUniqueIndexFact> =
-        FrozenList.copyOf(emptyList<UnverifiedUniqueIndexFact>()),
+    val unverifiedUniqueCoverage: FrozenList<UnverifiedUniqueCoverageFact> =
+        FrozenList.copyOf(emptyList<UnverifiedUniqueCoverageFact>()),
 ) {
     init {
         require(columns.all { it.id.table == id }) {
@@ -232,7 +235,7 @@ data class TableSnapshot(
                 "Unique key columns must resolve to columns in the same table snapshot"
             }
         }
-        require(unverifiedUniqueIndexes.all { index ->
+        require(unverifiedUniqueCoverage.all { index ->
             index.columns.all { it.table == id && it in knownColumns }
         }) {
             "Unverified unique indexes must resolve to columns in the same table snapshot"

@@ -1,15 +1,15 @@
 erDiagram
-    e_v6F_n_n_v41["A"] {
+    e_A["A"] {
         INT id PK ""
     }
-    e_v6F_n_n_v42["B"] {
+    e_B["B"] {
         INT parent_id
         `CHARACTER VARYING(255)` customer_name
         `NUMERIC(18,2)` unit_price
         TEXT `display name`
     }
-    e_v6F_n_n_v41 ||--|| e_v6F_n_n_v42 : "physical:one-one"
-    e_v6F_n_n_v41 |o..o| e_v6F_n_n_v42 : "physical:zero-one"
-    e_v6F_n_n_v41 }|--|{ e_v6F_n_n_v42 : "physical:one-many"
-    e_v6F_n_n_v41 }o..o{ e_v6F_n_n_v42 : "physical:zero-many"
-    e_v6F_n_n_v41 ||..o{ e_v6F_n_n_v42 : "physical:"
+    e_A ||--|| e_B : "physical:one-one"
+    e_A |o..o| e_B : "physical:zero-one"
+    e_A }|--|{ e_B : "physical:one-many"
+    e_A }o..o{ e_B : "physical:zero-many"
+    e_A ||..o{ e_B : "physical:"

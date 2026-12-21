@@ -45,6 +45,7 @@ Typical workflow:
 
 Output details:
 
+- Entity IDs use readable ASCII schema/table stems where available and disambiguate duplicates within the export. Display labels keep readable Unicode and encode characters that cannot be used literally in an identifier component (for example, a literal dot becomes `~u002E~`).
 - Table comments are emitted as `%%` Mermaid comments.
 - Column lines follow `type name [PK] ["comment"]`.
 - Type names and optional size/precision/scale details are normalized only at the renderer boundary.
