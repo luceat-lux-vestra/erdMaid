@@ -38,7 +38,7 @@ data class ErdGraphRelation(
  * Derives identifying/non-identifying semantics only from canonical PK/FK evidence.
  *
  * This compiler intentionally stays conservative: lack of a declared PK, an unavailable PK, or a
- * mapping to a parent key that is not exactly the authoritative ordered parent PK remains unknown.
+ * mapping that does not cover exactly the authoritative parent PK columns remains unknown.
  */
 object RelationIdentificationCompiler {
 
@@ -100,8 +100,13 @@ object RelationIdentificationCompiler {
                 return unavailable("parent-primary-key:${primaryKey.diagnostic.code}")
         }
 
+        // Alignment of child/parent pairs is ordered, but the parent key's membership isn't.
+        // Together with the duplicate-free PK invariant, equal arity and set membership
+        // prove that every parent PK column is referenced exactly once.
         val parentTargetColumns = relation.mappings.map { it.parent }
-        return if (parentTargetColumns == parentPrimaryKey.columns.toList()) {
+        return if (parentTargetColumns.size == parentPrimaryKey.columns.size &&
+            parentTargetColumns.toSet() == parentPrimaryKey.columns.toSet()
+        ) {
             Evidence.Known(RelationIdentification.IDENTIFYING)
         } else {
             unavailable("parent-target-is-not-primary-key")

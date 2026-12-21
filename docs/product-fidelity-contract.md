@@ -83,6 +83,8 @@ The maintained semantic pipeline derives renderer-neutral multiplicity before Me
 - a virtual relation does not itself prove referential integrity, so its required parent minimum may remain unavailable;
 - relation maxima are derived from authoritative tuple uniqueness evidence;
 - `childrenPerParent.minimum` is zero because a parent row does not imply that a child row exists;
+- identification requires the FK's child columns to be in the child primary key and the targets to cover precisely the parent primary key,
+  regardless of target order. The original ordered FK column pairs are preserved;
 - partial evidence remains partial rather than collapsing to a default.
 
 The Mermaid renderer maps only fully known `{minimum ZERO|ONE, maximum ONE|MANY}` bounds to Mermaid end tokens. It never falls back to the removed legacy `||--o{` default. Identifying versus non-identifying semantics similarly produce `--` versus `..` only when the required semantic evidence is known.

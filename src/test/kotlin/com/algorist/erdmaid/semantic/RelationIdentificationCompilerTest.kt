@@ -12,6 +12,7 @@ import com.algorist.erdmaid.core.RawTypeMetadata
 import com.algorist.erdmaid.core.RelationProvenance
 import com.algorist.erdmaid.core.TableId
 import com.algorist.erdmaid.core.TableSnapshot
+import com.algorist.erdmaid.core.UniqueKeyFact
 import com.algorist.erdmaid.core.frozenListOf
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -72,7 +73,7 @@ class RelationIdentificationCompilerTest {
     }
 
     @Test
-    fun `composite child key containing exact ordered parent primary key proves identifying`() {
+    fun `foreign key in composite child primary key referencing parent primary key proves identifying`() {
         val child = tableId("line")
         val parent = tableId("orders")
         val result = RelationIdentificationCompiler.derive(
@@ -127,7 +128,20 @@ class RelationIdentificationCompilerTest {
     }
 
     @Test
-    fun `alternate parent key and reordered parent primary key stay unavailable`() {
+    fun `parent primary key targeted in another order is still identifying`() {
+        val child = tableId("child")
+        val parent = tableId("parent")
+        val result = RelationIdentificationCompiler.derive(
+            relation(child, parent, "parent_b" to "b", "parent_a" to "a"),
+            table(child, listOf("parent_a", "parent_b", "seq"), primaryKey(child, "parent_a", "parent_b", "seq")),
+            table(parent, listOf("a", "b"), primaryKey(parent, "a", "b")),
+        )
+
+        assertEquals(Evidence.Known(RelationIdentification.IDENTIFYING), result)
+    }
+
+    @Test
+    fun `alternate unique key and incomplete or repeated parent targets stay unavailable`() {
         val child = tableId("child")
         val parent = tableId("parent")
         val childTable = table(
@@ -139,24 +153,30 @@ class RelationIdentificationCompilerTest {
             parent,
             listOf("a", "b", "alternate_a", "alternate_b"),
             primaryKey(parent, "a", "b"),
+        ).copy(uniqueKeys = Evidence.Known(frozenListOf(
+            UniqueKeyFact(
+                OptionalValue.Absent,
+                frozenListOf(ColumnId(parent, "alternate_a"), ColumnId(parent, "alternate_b")),
+            ),
+        )))
+        val cases = listOf(
+            listOf("parent_a" to "alternate_a", "parent_b" to "alternate_b"),
+            listOf("parent_a" to "a"),
+            listOf("parent_a" to "a", "parent_b" to "a"),
+            listOf("parent_a" to "a", "parent_b" to "b", "seq" to "a"),
         )
-
-        val alternate = RelationIdentificationCompiler.derive(
-            relation(child, parent, "parent_a" to "alternate_a", "parent_b" to "alternate_b"),
-            childTable,
-            parentTable,
-        )
-        val reordered = RelationIdentificationCompiler.derive(
-            relation(child, parent, "parent_a" to "b", "parent_b" to "a"),
-            childTable,
-            parentTable,
-        )
-
         val expected = Evidence.Unavailable(
-            CoreDiagnostic("relation-identification-unavailable", "parent-target-is-not-primary-key")
+            CoreDiagnostic("relation-identification-unavailable", "parent-target-is-not-primary-key"),
         )
-        assertEquals(expected, alternate)
-        assertEquals(expected, reordered)
+
+        for (mappings in cases) {
+            val result = RelationIdentificationCompiler.derive(
+                relation(child, parent, *mappings.toTypedArray()),
+                childTable,
+                parentTable,
+            )
+            assertEquals(mappings.toString(), expected, result)
+        }
     }
 
     @Test
