@@ -1,12 +1,13 @@
 import json
 import re
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call
 
 from erdmaid_111_codeql_diagnostic import (
-    REPO, OLD, NEW, SUITE, exact_event, overlay, production_paths, run_query_suite, verify_coverage,
+    REPO, OLD, NEW, SUITE, exact_event, overlay, production_paths, run_query_suite, verified_java, verify_coverage,
 )
 
 
@@ -22,6 +23,49 @@ class DiagnosticContract(unittest.TestCase):
                              ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_SHA", "main")):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 exact_event(dict(event, **{key: invalid}))
+
+    def test_jdk_evidence_tracks_existing_and_new_stable_patches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            toolcache = Path(directory).resolve()
+            for version in ("25.0.5+1.2", "25.0.6+9", "25.0.6+1.2"):
+                with self.subTest(version=version):
+                    values = self.setup_java_fixture(toolcache, version)
+                    home, observed = verified_java(values)
+                    self.assertEqual((str(home), observed), (values["JAVA_HOME"], version))
+
+    def test_jdk_evidence_rejects_mismatches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            toolcache = Path(directory).resolve()
+            baseline = self.setup_java_fixture(toolcache, "25.0.5+1.2")
+            other = self.setup_java_fixture(toolcache, "25.0.6+9")
+            for key, invalid, stage in (
+                ("JAVA_LTS_MAJOR", "26", "java-lts-major-differs"),
+                ("ERDMAID_SETUP_JAVA_VERSION", "26.0.6+9", "jdk-version-not-stable-25"),
+                ("ERDMAID_SETUP_JAVA_VERSION", "25.0.6-ea+9", "jdk-version-not-stable-25"),
+                ("ERDMAID_SETUP_JAVA_VERSION", "25", "jdk-version-not-stable-25"),
+                ("ERDMAID_SETUP_JAVA_VERSION", "25.0.6+9", "jdk-provenance-differs"),
+                ("ERDMAID_SETUP_JAVA_PATH", other["ERDMAID_SETUP_JAVA_PATH"], "jdk-provenance-differs"),
+                ("JAVA_HOME", other["JAVA_HOME"], "jdk-provenance-differs"),
+                ("PATH", other["PATH"], "jdk-provenance-differs"),
+                ("RUNNER_TOOL_CACHE", str(toolcache / "wrong-cache"), "jdk-provenance-differs"),
+            ):
+                with self.subTest(key=key, invalid=invalid), self.assertRaisesRegex(RuntimeError, stage):
+                    verified_java(dict(baseline, **{key: invalid}))
+            altered = toolcache / "Java_Temurin_jdk" / "25.0.5-1.2" / "aarch64"
+            altered.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "jdk-provenance-differs"):
+                verified_java(dict(baseline, JAVA_HOME=str(altered), ERDMAID_SETUP_JAVA_PATH=str(altered)))
+
+    @staticmethod
+    def setup_java_fixture(toolcache, version):
+        home = toolcache / "Java_Zulu_jdk" / version.replace("+", "-") / "x64"
+        java = home / "bin" / "java"
+        java.parent.mkdir(parents=True, exist_ok=True)
+        java.write_text("#!/bin/sh\nexit 40\n", encoding="utf-8")
+        java.chmod(0o700)
+        return {"RUNNER_TOOL_CACHE": str(toolcache), "JAVA_LTS_MAJOR": "25", "JAVA_HOME": str(home),
+                "ERDMAID_SETUP_JAVA_PATH": str(home), "ERDMAID_SETUP_JAVA_VERSION": version,
+                "PATH": str(java.parent)}
 
     def test_overlay_only_governs_kotlin_compiler_pin(self):
         original = b"before\n" + OLD + b'    id("org.jetbrains.changelog") version "2.5.0"\n'
@@ -92,7 +136,9 @@ class DiagnosticContract(unittest.TestCase):
             self.assertNotIn(forbidden, workflow)
         for required in ("github.ref == 'refs/heads/main'", "github.run_attempt == 1",
                          "persist-credentials: false", "runs-on: ubuntu-26.04", "needs: java-lts", "check-latest: true",
-                         "uses: $/.github/workflows/java-lts.yml"):
+                         "uses: $/.github/workflows/java-lts.yml", "id: jdk", "distribution: zulu",
+                         "ERDMAID_SETUP_JAVA_VERSION: ${{ steps.jdk.outputs.version }}",
+                         "ERDMAID_SETUP_JAVA_PATH: ${{ steps.jdk.outputs.path }}"):
             self.assertIn(required, workflow)
 
 

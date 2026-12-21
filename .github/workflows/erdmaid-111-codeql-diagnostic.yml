@@ -26,6 +26,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up reviewed JDK
+        id: jdk
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -34,4 +35,7 @@ jobs:
       - name: Verify alternate diagnostic contract
         run: python3 -m unittest discover -s scripts -p test_erdmaid_111_codeql_diagnostic.py
       - name: Run nonpublishing exact-source compiler-overlay diagnostic
+        env:
+          ERDMAID_SETUP_JAVA_VERSION: ${{ steps.jdk.outputs.version }}
+          ERDMAID_SETUP_JAVA_PATH: ${{ steps.jdk.outputs.path }}
         run: python3 scripts/erdmaid_111_codeql_diagnostic.py

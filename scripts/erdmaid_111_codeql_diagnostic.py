@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,7 +22,7 @@ from release_codeql_verdict import check
 SOURCE = "265f7368ba5d5951d5b52ff2301fd07b4d3d1cce"
 TREE = "f7b49bcd02d31d67e97f6f76c2266d57041c8f0d"
 REPO = "luceat-lux-vestra/erdMaid"
-JDK_CACHE_ID = "25.0.5-1.2"  # Effective Zulu 25.0.5+1.2 build in native run 50902166162.
+NATIVE_JDK_VERSION = "25.0.5+1.2"  # Historical comparator, not the active JDK selector.
 BUNDLE = "2.27.7"
 BUNDLE_SHA = "9796271edcf3707a876d7c72bd89c15b126bc95d1e0d23997bf2f3283bf7e309"
 ARCHIVE = "codeql-bundle-java-linux64.tar.zst"
@@ -110,7 +111,33 @@ def publish_summary(receipt: dict) -> None:
         with open(path, "a", encoding="utf-8") as out:
             out.write("### Alternate Kotlin compiler diagnostic (not release authorization)\n\n")
             out.write("Native Kotlin 2.5.0 CodeQL is still failed in run 50902166162.\n\n")
+            if not receipt["jdk_matches_native_run"]:
+                out.write("Zulu JDK differs from the native run; this is not a same-JDK compiler comparison.\n\n")
             out.write("~~~json\n" + json.dumps(receipt, sort_keys=True, indent=2) + "\n~~~\n")
+
+
+def verified_java(values) -> tuple[Path, str]:
+    require(values.get("JAVA_LTS_MAJOR") == "25", "java-lts-major-differs")
+    version = values.get("ERDMAID_SETUP_JAVA_VERSION", "")
+    # setup-java supplies the concrete SemVer, including numeric build/hotfix
+    # components. Keep Zulu JDK 25 GA x64 as the approved runtime boundary.
+    require(bool(re.fullmatch(r"25\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\+[1-9][0-9]*(?:\.[1-9][0-9]*)?", version)),
+            "jdk-version-not-stable-25")
+    toolcache = Path(values.get("RUNNER_TOOL_CACHE", ""))
+    installed = Path(values.get("ERDMAID_SETUP_JAVA_PATH", ""))
+    java_home = Path(values.get("JAVA_HOME", ""))
+    require(all(path.is_absolute() for path in (toolcache, installed, java_home)), "jdk-provenance-differs")
+    try:
+        expected = toolcache.resolve(strict=True) / "Java_Zulu_jdk" / version.replace("+", "-") / "x64"
+        require(installed.resolve(strict=True) == java_home.resolve(strict=True) == expected
+                and expected.is_dir(), "jdk-provenance-differs")
+        java = (expected / "bin" / "java").resolve(strict=True)
+        active = shutil.which("java", path=values.get("PATH", ""))
+        require(java.is_relative_to(expected) and active is not None
+                and Path(active).resolve(strict=True) == java, "jdk-provenance-differs")
+    except OSError:
+        raise DiagnosticError("jdk-provenance-differs") from None
+    return expected, version
 
 
 def execute() -> dict:
@@ -122,16 +149,14 @@ def execute() -> dict:
             and platform.machine() == "x86_64", "runner-image-differs")
     root = Path.cwd().resolve()
     require(root == Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True), "workspace-root-differs")
-    require(os.environ.get("JAVA_LTS_MAJOR") == "25", "java-lts-major-differs")
-    java = Path(os.environ["JAVA_HOME"])
-    require(java.parts[-3:] == ("Java_Zulu_jdk", JDK_CACHE_ID, "x64"), "jdk-provenance-differs")
+    java, jdk_version = verified_java(os.environ)
     with tempfile.TemporaryDirectory(prefix="erdmaid-111-diagnostic-") as directory:
         scratch = Path(directory)
         home = scratch / "home"
         home.mkdir(mode=0o700)
         # Public build inputs only. The build subprocess cannot inherit tokens,
         # publication credentials, developer paths, or user Gradle settings.
-        env = {"PATH": os.environ["PATH"], "JAVA_HOME": os.environ["JAVA_HOME"],
+        env = {"PATH": os.environ["PATH"], "JAVA_HOME": str(java),
                "HOME": str(home), "GRADLE_USER_HOME": str(home / ".gradle"),
                "LANG": "C.UTF-8", "CI": "true", "JAVA_LTS_MAJOR": "25"}
 
@@ -209,7 +234,9 @@ def execute() -> dict:
                     "native_kotlin_status": "failure", "native_codeql_run_id": 50902166162,
                     "workflow_event_sha": event, "run_id": int(run_id), "run_attempt": 1,
                     "codeql": BUNDLE, "bundle_sha256": BUNDLE_SHA, "compiler": COMPILER,
-                    "jdk": "Zulu 25.0.5+1.2", "runner": "ubuntu-26.04-x64",
+                    "jdk": f"Zulu {jdk_version}", "native_jdk": f"Zulu {NATIVE_JDK_VERSION}",
+                    "jdk_matches_native_run": jdk_version == NATIVE_JDK_VERSION,
+                    "runner": "ubuntu-26.04-x64",
                     "query_suite": SUITE, "extracted_production_files": extracted,
                     "sarif_sha256": verdict["sarif_sha256"], "results": verdict["results"],
                     "rules": verdict["rules"], "high_or_critical": verdict["high_or_critical"]}
