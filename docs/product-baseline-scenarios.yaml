@@ -308,12 +308,33 @@ scenarios:
         orders: [tenant_id, id]
       declared_unique_keys:
         orders: [[alternate_tenant, alternate_id]]
-      # Each case is independent. Invalid target shapes are incomplete metadata, not supported DB declarations.
-      relation_cases:
-        alternate_unique: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id], parent: orders, parent_columns: [alternate_tenant, alternate_id]}
-        partial_primary: {provenance: physical, child: order_lines, child_columns: [tenant_id], parent: orders, parent_columns: [tenant_id]}
-        repeated_primary: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id], parent: orders, parent_columns: [tenant_id, tenant_id]}
-        full_primary_with_repeat: {provenance: physical, child: order_lines, child_columns: [tenant_id, order_id, line_no], parent: orders, parent_columns: [tenant_id, id, tenant_id]}
+      # Each named case is an independent input, not one of several simultaneous FKs.
+      # Partial or repeated PK targets model incomplete metadata, not supported DB declarations.
+      relations:
+        - case: alternate_unique
+          provenance: physical
+          child: order_lines
+          child_columns: [tenant_id, order_id]
+          parent: orders
+          parent_columns: [alternate_tenant, alternate_id]
+        - case: partial_primary
+          provenance: physical
+          child: order_lines
+          child_columns: [tenant_id]
+          parent: orders
+          parent_columns: [tenant_id]
+        - case: repeated_primary
+          provenance: physical
+          child: order_lines
+          child_columns: [tenant_id, order_id]
+          parent: orders
+          parent_columns: [tenant_id, tenant_id]
+        - case: full_primary_with_repeat
+          provenance: physical
+          child: order_lines
+          child_columns: [tenant_id, order_id, line_no]
+          parent: orders
+          parent_columns: [tenant_id, id, tenant_id]
     obligations:
       outcome: degraded
       assertions:
