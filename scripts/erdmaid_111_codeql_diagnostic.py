@@ -56,9 +56,13 @@ allprojects { p ->
 """
 
 
+class DiagnosticError(RuntimeError):
+    """A fixed public reason code; never embed subprocess output."""
+
+
 def require(condition: bool, label: str) -> None:
     if not condition:
-        raise RuntimeError(label)
+        raise DiagnosticError(label)
 
 
 def exact_event(values) -> str:
@@ -106,7 +110,9 @@ def execute() -> dict:
     os_release = platform.freedesktop_os_release()
     require(os_release.get("ID") == "ubuntu" and os_release.get("VERSION_ID") == "26.04"
             and platform.machine() == "x86_64", "runner-image-differs")
-    root = Path.cwd()
+    root = Path.cwd().resolve()
+    require(root == Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True), "workspace-root-differs")
+    require(os.environ.get("JAVA_LTS_MAJOR") == "25", "java-lts-major-differs")
     java = Path(os.environ["JAVA_HOME"])
     require(java.parts[-3:] == ("Java_Zulu_jdk", JDK_CACHE_ID, "x64"), "jdk-provenance-differs")
     with tempfile.TemporaryDirectory(prefix="erdmaid-111-diagnostic-") as directory:
@@ -117,7 +123,7 @@ def execute() -> dict:
         # publication credentials, developer paths, or user Gradle settings.
         env = {"PATH": os.environ["PATH"], "JAVA_HOME": os.environ["JAVA_HOME"],
                "HOME": str(home), "GRADLE_USER_HOME": str(home / ".gradle"),
-               "LANG": "C.UTF-8", "CI": "true"}
+               "LANG": "C.UTF-8", "CI": "true", "JAVA_LTS_MAJOR": "25"}
 
         def call(label, *args, cwd=root, capture=False):
             path = scratch / (label + ".log")
@@ -206,6 +212,8 @@ def execute() -> dict:
 if __name__ == "__main__":
     try:
         publish_summary(execute())
+    except DiagnosticError as error:
+        raise SystemExit(f"Alternate diagnostic failed closed [{error}]. No release authorization.") from None
     except Exception:
         # Do not dump third-party paths or raw trace/SARIF contents.
         raise SystemExit("Alternate diagnostic failed closed. No release authorization.") from None

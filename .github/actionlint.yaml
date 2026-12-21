@@ -8,3 +8,5 @@
 self-hosted-runner:
   labels:
     - ubuntu-26.04-arm
+    # GitHub-hosted x64 release qualification; remove with the 1.1.1 diagnostic.
+    - ubuntu-26.04

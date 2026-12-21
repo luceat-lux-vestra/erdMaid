@@ -11,6 +11,7 @@
         ".github/workflows/build.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/dependency-submission.yml",
+        ".github/workflows/erdmaid-111-codeql-diagnostic.yml",
         ".github/workflows/gradle-cache-seed.yml",
         ".github/workflows/host-api-evidence.yml",
         ".github/workflows/java-lts.yml",

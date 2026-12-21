@@ -51,7 +51,8 @@ class DiagnosticContract(unittest.TestCase):
                           "id-token:", "upload-artifact", "signPlugin", "publishPlugin"):
             self.assertNotIn(forbidden, workflow)
         for required in ("github.ref == 'refs/heads/main'", "github.run_attempt == 1",
-                         "persist-credentials: false", "runs-on: ubuntu-latest"):
+                         "persist-credentials: false", "runs-on: ubuntu-26.04", "needs: java-lts", "check-latest: true",
+                         "uses: $/.github/workflows/java-lts.yml"):
             self.assertIn(required, workflow)
 
 

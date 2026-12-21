@@ -420,7 +420,7 @@ def check_dependency_lifecycle(root):
         (".github/workflows/release.yml", ".github/workflows/qodana-scan.yml"),
         (".github/workflows/marketplace-candidate.yml", ".github/workflows/qodana-scan.yml"),
     }
-    if checked_total != 13 or forwarded != expected_forwarded:
+    if checked_total != 14 or forwarded != expected_forwarded:
         raise ValueError("Java lifecycle consumer inventory/forwarding drift")
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
