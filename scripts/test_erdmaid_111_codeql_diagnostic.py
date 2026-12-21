@@ -1,4 +1,6 @@
 import json
+import re
+import runpy
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -69,7 +71,13 @@ class DiagnosticContract(unittest.TestCase):
         self.assertEqual(owners[0]["source"], path)
         self.assertEqual(owners[0]["source_paths"], [path])
         self.assertEqual(owners[0]["strategy"], "UPDATE_PR")
-        self.assertEqual(owners[0]["provenance"], {"label": "ubuntu-26.04", "job": "diagnostic"})
+        provenance = owners[0]["provenance"]
+        self.assertEqual(provenance, {"label": "ubuntu-26.04", "job": "diagnostic"})
+        read_jobs = runpy.run_path(str(root / "scripts/check-workflow-policy.py"))["read_jobs"]
+        jobs = read_jobs((root / path).read_text())
+        self.assertIn(provenance["job"], jobs)
+        selectors = re.findall(r"(?m)^    runs-on: (\S+)[ \t]*$", jobs[provenance["job"]])
+        self.assertEqual(selectors, [provenance["label"]])
 
     def test_workflow_exposes_no_publication_or_raw_transport(self):
         workflow = (Path(__file__).resolve().parents[1] /
