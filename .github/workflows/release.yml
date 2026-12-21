@@ -9,6 +9,10 @@ on:
         description: Existing stable release tag to recover (vMAJOR.MINOR.PATCH)
         required: true
         type: string
+      use_v111_local_codeql:
+        description: Use the separately approved erdMaid v1.1.1 local CodeQL evidence
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,8 +27,54 @@ jobs:
     permissions: {}
 
 
+  codeql_v111_local_proof:
+    name: Verify one-release local CodeQL evidence
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql
+          && inputs.release_tag == 'v1.1.1' && github.ref == 'refs/heads/main'
+          && github.repository == 'luceat-lux-vestra/erdMaid' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: erdmaid-111-codeql-evidence
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      candidate_sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      - name: Fetch exact v1.1.1 tag for local-proof verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v1.1.1
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch current protected-main preflight verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .trusted-codeql-preflight
+          persist-credentials: false
+
+      - name: Verify exact v1.1.1 private local CodeQL evidence
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ERDMAID_111_LOCAL_CODEQL_PROOF_B64: ${{ secrets.ERDMAID_111_LOCAL_CODEQL_PROOF_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate_sha="$(git rev-parse HEAD)"
+          test "$candidate_sha" = 927a1556eb56f180a5c0732d36f440f02decfd7c
+          python3 .trusted-codeql-preflight/scripts/release_codeql_gate.py \
+            --sha "$candidate_sha" --tag v1.1.1 --use-v111-local-codeql
+          printf 'sha=%s\n' "$candidate_sha" >> "$GITHUB_OUTPUT"
+
   codeql_preflight:
     name: Release CodeQL preflight
+    needs: codeql_v111_local_proof
+    if: ${{ !cancelled() }}
     outputs:
       candidate_sha: ${{ steps.candidate.outputs.sha }}
     runs-on: ubuntu-latest
@@ -50,6 +100,23 @@ jobs:
           sha="$(git rev-parse HEAD)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Require the requested protected v1.1.1 proof result
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
+        env:
+          CHECKOUT_SHA: ${{ steps.candidate.outputs.sha }}
+          PROOF_JOB_RESULT: ${{ needs.codeql_v111_local_proof.result }}
+          PROOF_SOURCE_SHA: ${{ needs.codeql_v111_local_proof.outputs.candidate_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_TAG" != v1.1.1 ] ||
+             [ "$PROOF_JOB_RESULT" != success ] ||
+             [ "$PROOF_SOURCE_SHA" != 927a1556eb56f180a5c0732d36f440f02decfd7c ] ||
+             [ "$CHECKOUT_SHA" != "$PROOF_SOURCE_SHA" ]; then
+            echo "::error::Requested local CodeQL proof did not verify the exact v1.1.1 source."
+            exit 1
+          fi
 
       - name: Fetch current protected-main preflight verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +149,9 @@ jobs:
           fi
 
       - name: Run trusted exact-source CodeQL reuse/dispatch/join/wait
-        if: ${{ steps.recovery.outputs.publish == 'true' }}
+        if: >-
+          ${{ steps.recovery.outputs.publish == 'true'
+              && !(github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql) }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
