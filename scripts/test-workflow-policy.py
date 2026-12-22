@@ -625,6 +625,12 @@ def main():
                                    r"^    - ubuntu-\d{2}[.]\d{2}-arm$", "    - ubuntu-99.04-arm"),
         "actionlint ARM64 compatibility adapter differs",
     )
+    expect_failure(
+        "diagnostic runner job differs from workflow",
+        lambda root: replace(os.path.join(root, ".github/dependency-update-policy.json"),
+                             '"job": "diagnostic"', '"job": "renamed-diagnostic"'),
+        "diagnostic runner job or runs-on label differs from workflow",
+    )
     print("all workflow-policy fixtures passed")
     return 0
 

@@ -427,6 +427,20 @@ def check_dependency_lifecycle(root):
         if (not isinstance(paths, list) or len(paths) != len(set(paths))
                 or set(paths) != observed or entry.get("source") not in observed):
             raise ValueError(f"{kind} lifecycle ownership scope differs from actual workflows")
+    diag_runner = by_id.get("erdmaid-111-diagnostic-linux-x64")
+    if diag_runner is not None:
+        diag_path = diag_runner.get("source")
+        diag_prov = diag_runner.get("provenance") if isinstance(diag_runner.get("provenance"), dict) else {}
+        diag_job = diag_prov.get("job")
+        diag_label = diag_prov.get("label")
+        if (not isinstance(diag_path, str) or not diag_path.startswith(".github/workflows/")
+                or diag_runner.get("source_paths") != [diag_path]
+                or not isinstance(diag_job, str) or not isinstance(diag_label, str)):
+            raise ValueError("diagnostic runner provenance registration drift")
+        with open(os.path.join(root, diag_path), encoding="utf-8") as handle:
+            diag_jobs = read_jobs(handle.read())
+        if diag_job not in diag_jobs or re.findall(r"(?m)^    runs-on: (\S+)[ \t]*$", diag_jobs[diag_job]) != [diag_label]:
+            raise ValueError("diagnostic runner job or runs-on label differs from workflow")
     with open(os.path.join(root, "gradle.properties"), encoding="utf-8") as handle:
         releases = re.findall(r"(?m)^pluginJavaRelease\s*=\s*([1-9][0-9]*)\s*$", handle.read())
     with open(os.path.join(root, "qodana.yml"), encoding="utf-8") as handle:

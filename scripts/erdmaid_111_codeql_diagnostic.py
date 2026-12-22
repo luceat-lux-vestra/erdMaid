@@ -121,7 +121,7 @@ def verified_java(values) -> tuple[Path, str]:
     version = values.get("ERDMAID_SETUP_JAVA_VERSION", "")
     # setup-java supplies the concrete SemVer, including numeric build/hotfix
     # components. Keep Zulu JDK 25 GA x64 as the approved runtime boundary.
-    require(bool(re.fullmatch(r"25\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\+[1-9][0-9]*(?:\.[1-9][0-9]*)?", version)),
+    require(bool(re.fullmatch(r"25\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*\+[1-9][0-9]*(?:\.[1-9][0-9]*)*", version)),
             "jdk-version-not-stable-25")
     toolcache = Path(values.get("RUNNER_TOOL_CACHE", ""))
     installed = Path(values.get("ERDMAID_SETUP_JAVA_PATH", ""))

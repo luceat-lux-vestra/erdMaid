@@ -27,7 +27,7 @@ class DiagnosticContract(unittest.TestCase):
     def test_jdk_evidence_tracks_existing_and_new_stable_patches(self):
         with tempfile.TemporaryDirectory() as directory:
             toolcache = Path(directory).resolve()
-            for version in ("25.0.5+1.2", "25.0.6+9", "25.0.6+1.2"):
+            for version in ("25.0.5+1.2", "25.0.6+9", "25.0.6+1.2", "25.0.4.1.202+1", "25.0.4.1+1.2.3"):
                 with self.subTest(version=version):
                     values = self.setup_java_fixture(toolcache, version)
                     home, observed = verified_java(values)
