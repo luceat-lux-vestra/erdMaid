@@ -631,6 +631,25 @@ def main():
                              '"job": "diagnostic"', '"job": "renamed-diagnostic"'),
         "diagnostic runner job or runs-on label differs from workflow",
     )
+    expect_failure(
+        "diagnostic runner registration missing while workflow exists",
+        lambda root: replace(os.path.join(root, ".github/dependency-update-policy.json"),
+                             '"id": "erdmaid-111-diagnostic-linux-x64"', '"id": "other-runner"'),
+        "diagnostic runner registration missing",
+    )
+    expect_failure(
+        "diagnostic runner label not hosted Ubuntu x64",
+        lambda root: replace(os.path.join(root, ".github/dependency-update-policy.json"),
+                             '"label": "ubuntu-26.04"', '"label": "self-hosted"'),
+        "diagnostic runner provenance registration drift",
+    )
+    expect_failure(
+        "diagnostic runner source redirected to another workflow",
+        lambda root: replace(os.path.join(root, ".github/dependency-update-policy.json"),
+                             '"source": ".github/workflows/erdmaid-111-codeql-diagnostic.yml",\n      "source_paths": [\n        ".github/workflows/erdmaid-111-codeql-diagnostic.yml"\n      ],\n      "strategy": "UPDATE_PR",\n      "authority": "https://github.com/actions/runner-images"',
+                             '"source": ".github/workflows/build.yml",\n      "source_paths": [\n        ".github/workflows/build.yml"\n      ],\n      "strategy": "UPDATE_PR",\n      "authority": "https://github.com/actions/runner-images"'),
+        "diagnostic runner provenance registration drift",
+    )
     print("all workflow-policy fixtures passed")
     return 0
 
