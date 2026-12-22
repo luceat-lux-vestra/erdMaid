@@ -178,6 +178,8 @@ jobs:
   test:
     name: Test
     needs: [ scope, java-lts ]
+    outputs:
+      idea_host_api_result: ${{ steps.idea-host-api.outputs.result || 'skipped' }}
     if: ${{ github.event.action != 'labeled' || github.event.label.name == 'run-full-e2e' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -214,8 +216,38 @@ jobs:
       # One native Gradle invocation; isolate the daemon from the outset.
       # A failed command fails the gate without log-signature retries.
       - name: Run Tests
-        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.host_api_evidence != 'true' }}
         run: ./gradlew --no-daemon check
+
+      - name: Prepare fresh IDEA host API evidence
+        if: ${{ needs.scope.outputs.host_api_evidence == 'true' && needs.scope.outputs.docs_only != 'true' }}
+        run: |
+          python3 scripts/test_database_host_api_inventory.py
+          rm -rf build/reports/hostApiEvidence/idea build/test-results/test
+
+      - name: Run full Test with fresh IDEA host API cases
+        if: ${{ needs.scope.outputs.host_api_evidence == 'true' && needs.scope.outputs.docs_only != 'true' }}
+        # Explicitly rerun the test task, leaving all check dependencies intact.
+        run: ./gradlew --no-daemon test --rerun check
+
+      - name: Collect exact IDEA host API evidence
+        if: ${{ needs.scope.outputs.host_api_evidence == 'true' && needs.scope.outputs.docs_only != 'true' }}
+        id: idea-host-api
+        run: |
+          python3 scripts/database_host_api_inventory.py \
+            --verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml \
+            --evidence-dir build/reports/hostApiEvidence/idea \
+            --output build/reports/hostApiEvidence/idea/api-inventory.json
+          cp build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml build/reports/hostApiEvidence/idea/
+          echo "result=success" >> "$GITHUB_OUTPUT"
+
+      - name: Upload IDEA API evidence
+        if: ${{ always() && needs.scope.outputs.host_api_evidence == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: idea-host-api-evidence
+          path: build/reports/hostApiEvidence/idea
+          if-no-files-found: warn
 
       - name: Show large-workload proof evidence
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -750,6 +782,7 @@ jobs:
           DEPENDENCY_REVIEW_RESULT: ${{ needs.dependencyReview.result }}
           HOST_API_REQUIRED: ${{ needs.scope.outputs.host_api_evidence }}
           HOST_API_RESULT: ${{ needs.hostApiEvidence.result }}
+          IDEA_HOST_API_RESULT: ${{ needs.test.outputs.idea_host_api_result }}
           STARTER_E2E_REQUIRED: ${{ needs.scope.outputs.starter_e2e }}
           STARTER_E2E_RESULT: ${{ needs.starterE2E.result }}
         shell: bash
@@ -817,7 +850,8 @@ jobs:
           fi
 
           require_conditional "Verify plugin" "$EXTENDED_REQUIRED" "$VERIFY_RESULT"
-          require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"
+          require_conditional "IDEA Host API Evidence" "$HOST_API_REQUIRED" "$IDEA_HOST_API_RESULT"
+          require_conditional "DataGrip Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"
           require_conditional "Starter E2E" "$STARTER_E2E_REQUIRED" "$STARTER_E2E_RESULT"
 
           exit "$failed"

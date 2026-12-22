@@ -101,6 +101,12 @@ def check_entries(root, entries, classification):
                 raise ValueError(
                     f"Merge Gate expected needs={sorted(expected_needs)!r}, got {sorted(observed_needs)!r}"
                 )
+            if "IDEA_HOST_API_RESULT: ${{ needs.test.outputs.idea_host_api_result }}" not in job:
+                raise ValueError("Merge Gate must expose fresh IDEA Host API result")
+            if 'require_conditional "IDEA Host API Evidence" "$HOST_API_REQUIRED" "$IDEA_HOST_API_RESULT"' not in job:
+                raise ValueError("Merge Gate must aggregate fresh IDEA Host API result")
+            if 'require_conditional "DataGrip Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"' not in job:
+                raise ValueError("Merge Gate must aggregate independent DataGrip Host API result")
             if "DEPENDENCY_SUBMISSION_VALIDATION_RESULT: ${{ needs.dependencySubmissionValidation.result }}" not in job:
                 raise ValueError("Merge Gate must expose dependencySubmissionValidation result")
             if (
@@ -280,8 +286,7 @@ def check_qodana_release_boundary(root):
 def check_native_gradle_validation(root):
     # Review the executable workflow contract, not a second Gradle wrapper.
     expected = {
-        "build.yml": ("run: ./gradlew --no-daemon check", "(set -o pipefail; ./gradlew --no-daemon verifyPlugin 2>&1 | tee"),
-        "host-api-evidence.yml": ("run: ./gradlew --no-daemon test --tests com.algorist.erdmaid.host.DatabaseHostApiPathTest",),
+        "build.yml": ("run: ./gradlew --no-daemon check", "run: ./gradlew --no-daemon test --rerun check", "(set -o pipefail; ./gradlew --no-daemon verifyPlugin 2>&1 | tee"),
         "marketplace-candidate.yml": ("run: ./gradlew --no-daemon check", "run: ./gradlew --no-daemon verifyPlugin"),
         "release.yml": ("./gradlew --no-daemon check", "./gradlew --no-daemon verifyPlugin"),
     }
@@ -295,6 +300,48 @@ def check_native_gradle_validation(root):
                 raise ValueError(f"{name} requires exactly one native Gradle validation: {command}")
         if re.search(r"(?:run:[ \t]+)?\./gradlew --no-daemon (?:check|verifyPlugin|test\b)[^\n]*\|\|", workflow):
             raise ValueError(f"{name} masks Gradle validation failure")
+
+
+def check_idea_host_colocation(root):
+    with open(os.path.join(root, ".github", "workflows", "build.yml"), encoding="utf-8") as handle:
+        job = read_jobs(handle.read())["test"]
+    with open(os.path.join(root, ".github", "workflows", "host-api-evidence.yml"), encoding="utf-8") as handle:
+        independent = read_jobs(handle.read())
+    if set(independent) != {"datagrip-host-api-evidence"}:
+        raise ValueError("Host API reusable workflow must retain independent DataGrip only")
+    route = "${{ needs.scope.outputs.host_api_evidence == 'true' && needs.scope.outputs.docs_only != 'true' }}"
+    steps = {step.splitlines()[0]: step for step in re.split(r"(?m)^      - name: ", job)[1:]}
+    expected = (
+        ("Prepare fresh IDEA host API evidence", ("python3 scripts/test_database_host_api_inventory.py",
+          "rm -rf build/reports/hostApiEvidence/idea build/test-results/test")),
+        ("Run full Test with fresh IDEA host API cases", ("run: ./gradlew --no-daemon test --rerun check",)),
+        ("Collect exact IDEA host API evidence", ("id: idea-host-api",
+          "--verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml",
+          "--evidence-dir build/reports/hostApiEvidence/idea",
+          "--output build/reports/hostApiEvidence/idea/api-inventory.json",
+          'echo "result=success" >> "$GITHUB_OUTPUT"')),
+    )
+    positions = []
+    for name, required in expected:
+        step = steps.get(name, "")
+        if ("if: " + route not in step
+                or any(token not in step for token in required)
+                or "continue-on-error" in step):
+            raise ValueError("fresh IDEA Host API evidence step missing or invalid: " + name)
+        positions.append(job.index("      - name: " + name))
+    if positions != sorted(positions):
+        raise ValueError("fresh IDEA Host API evidence preparation/test/inventory order drift")
+    fast = steps.get("Run Tests", "")
+    if ("if: ${{ needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.host_api_evidence != 'true' }}" not in fast
+            or "run: ./gradlew --no-daemon check" not in fast):
+        raise ValueError("fast Test must exclude full IDEA Host API route")
+    if "idea_host_api_result: ${{ steps.idea-host-api.outputs.result || 'skipped' }}" not in job:
+        raise ValueError("missing explicit fresh IDEA Host API result output")
+    upload = steps.get("Upload IDEA API evidence", "")
+    if ("if: ${{ always() && needs.scope.outputs.host_api_evidence == 'true' }}" not in upload
+            or "name: idea-host-api-evidence" not in upload
+            or "path: build/reports/hostApiEvidence/idea" not in upload):
+        raise ValueError("missing IDEA Host API evidence diagnostic upload")
 
 
 RESOLVER = ".github/workflows/java-lts.yml"
@@ -420,7 +467,7 @@ def check_dependency_lifecycle(root):
         (".github/workflows/release.yml", ".github/workflows/qodana-scan.yml"),
         (".github/workflows/marketplace-candidate.yml", ".github/workflows/qodana-scan.yml"),
     }
-    if checked_total != 14 or forwarded != expected_forwarded:
+    if checked_total != 13 or forwarded != expected_forwarded:
         raise ValueError("Java lifecycle consumer inventory/forwarding drift")
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
@@ -484,6 +531,7 @@ def main():
         check_qodana_config_authority(args.root)
         check_qodana_release_boundary(args.root)
         check_native_gradle_validation(args.root)
+        check_idea_host_colocation(args.root)
         check_dependency_lifecycle(args.root)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         return fail(str(error))

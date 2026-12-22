@@ -277,8 +277,53 @@ def check_readme_packaging_scope():
     print("ok: validation scope git-merge fixtures")
 
 
+def check_idea_host_gate_result():
+    workflow = Path(ROOT, ".github/workflows/build.yml").read_text(encoding="utf-8")
+    section = workflow.split("      - name: Require every merge-gate component to succeed\n", 1)[1]
+    script = section.split("        run: |\n", 1)[1]
+    script = "\n".join(line[10:] if line.startswith("          ") else line for line in script.splitlines())
+    baseline = {
+        "EVENT_NAME": "pull_request", "SCOPE_RESULT": "success", "DOCS_ONLY": "false",
+        "FULL_QUALIFICATION": "true", "EXTENDED_REQUIRED": "true",
+        "BUILD_RESULT": "success", "TEST_RESULT": "success", "VERIFY_RESULT": "success",
+        "WORKFLOW_STATIC_ANALYSIS_RESULT": "success", "DEPENDENCY_SUBMISSION_VALIDATION_RESULT": "success",
+        "DEPENDENCY_REVIEW_RESULT": "success", "HOST_API_REQUIRED": "true",
+        "HOST_API_RESULT": "success", "IDEA_HOST_API_RESULT": "success",
+        "STARTER_E2E_REQUIRED": "true", "STARTER_E2E_RESULT": "success",
+    }
+    fast = {
+        "FULL_QUALIFICATION": "false", "EXTENDED_REQUIRED": "false",
+        "VERIFY_RESULT": "skipped", "HOST_API_REQUIRED": "false", "HOST_API_RESULT": "skipped",
+        "IDEA_HOST_API_RESULT": "skipped", "STARTER_E2E_REQUIRED": "false", "STARTER_E2E_RESULT": "skipped",
+    }
+    cases = [
+        ("full", {}, True),
+        ("main", {"EVENT_NAME": "push", "DEPENDENCY_SUBMISSION_VALIDATION_RESULT": "skipped", "DEPENDENCY_REVIEW_RESULT": "skipped"}, True),
+        ("fast", fast, True),
+        ("docs", {**fast, "DOCS_ONLY": "true"}, True),
+        ("missing IDEA evidence", {"IDEA_HOST_API_RESULT": ""}, False),
+        ("skipped IDEA evidence", {"IDEA_HOST_API_RESULT": "skipped"}, False),
+        ("failed IDEA evidence", {"IDEA_HOST_API_RESULT": "failure"}, False),
+        ("cancelled IDEA evidence", {"IDEA_HOST_API_RESULT": "cancelled"}, False),
+        ("unknown IDEA evidence", {"IDEA_HOST_API_RESULT": "unknown"}, False),
+        ("unexpected IDEA evidence", {**fast, "IDEA_HOST_API_RESULT": "success"}, False),
+        ("failed DataGrip evidence", {"HOST_API_RESULT": "failure"}, False),
+        ("missing DataGrip evidence", {"HOST_API_RESULT": ""}, False),
+        ("failed Test even with IDEA evidence", {"TEST_RESULT": "failure"}, False),
+        ("failed Starter", {"STARTER_E2E_RESULT": "failure"}, False),
+        ("divergent flags", {"HOST_API_REQUIRED": "false", "HOST_API_RESULT": "skipped", "IDEA_HOST_API_RESULT": "skipped"}, False),
+    ]
+    for name, overrides, expected in cases:
+        result = subprocess.run(["bash", "-c", script], env={**os.environ, **baseline, **overrides},
+                                text=True, capture_output=True, check=False)
+        if (result.returncode == 0) != expected:
+            raise AssertionError(f"IDEA host Merge Gate {name}: expected success={expected}, got {result.returncode}: {result.stdout + result.stderr}")
+    print(f"ok: actual Merge Gate shell - {len(cases)} IDEA/DataGrip/tier result controls")
+
+
 def main():
     check_readme_packaging_scope()
+    check_idea_host_gate_result()
     check_gradle_seed_input_paths(ROOT)
     check_qodana_full_provenance_binding(ROOT)
     baseline = run(ROOT)
@@ -452,6 +497,73 @@ def main():
             "",
         ),
         "must aggregate dependencySubmissionValidation result",
+    )
+    expect_failure(
+        "merge gate missing IDEA host result env",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "          IDEA_HOST_API_RESULT: ${{ needs.test.outputs.idea_host_api_result }}\n", "",
+        ),
+        "must expose fresh IDEA Host API result",
+    )
+    expect_failure(
+        "merge gate does not aggregate IDEA host result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            '          require_conditional "IDEA Host API Evidence" "$HOST_API_REQUIRED" "$IDEA_HOST_API_RESULT"\n', "",
+        ),
+        "must aggregate fresh IDEA Host API result",
+    )
+    expect_failure(
+        "merge gate does not aggregate DataGrip host result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            '          require_conditional "DataGrip Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"\n', "",
+        ),
+        "must aggregate independent DataGrip Host API result",
+    )
+    expect_failure(
+        "co-located IDEA host test uses cached execution",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "run: ./gradlew --no-daemon test --rerun check",
+            "run: ./gradlew --no-daemon check",
+        ),
+        "native Gradle validation",
+    )
+    expect_failure(
+        "co-located IDEA host stale evidence not cleared",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "rm -rf build/reports/hostApiEvidence/idea build/test-results/test", "true",
+        ),
+        "fresh IDEA Host API evidence step missing or invalid",
+    )
+    expect_failure(
+        "co-located IDEA host inventory skips JUnit evidence",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "--verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml",
+            "--ide-home arbitrary",
+        ),
+        "fresh IDEA Host API evidence step missing or invalid",
+    )
+    expect_failure(
+        "co-located IDEA host negative control omitted",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "python3 scripts/test_database_host_api_inventory.py", "true",
+        ),
+        "fresh IDEA Host API evidence step missing or invalid",
+    )
+    expect_failure(
+        "co-located IDEA host evidence output fabricated",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/build.yml"),
+            "idea_host_api_result: ${{ steps.idea-host-api.outputs.result || 'skipped' }}",
+            "idea_host_api_result: success",
+        ),
+        "missing explicit fresh IDEA Host API result output",
     )
     expect_failure(
         "unaudited target trigger",
