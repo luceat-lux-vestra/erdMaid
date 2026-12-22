@@ -1,0 +1,41 @@
+# Remove this 1.1.1 workflow, helpers and exact Java/runner registrations together.
+name: erdMaid 1.1.1 alternate CodeQL diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: erdmaid-111-alternate-codeql-diagnostic
+  cancel-in-progress: false
+jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+  diagnostic:
+    name: Qualify Kotlin compiler overlay only
+    if: ${{ github.repository == 'luceat-lux-vestra/erdMaid' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    needs: java-lts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
+    steps:
+      - name: Check out reviewed workflow source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up reviewed JDK
+        id: jdk
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: ${{ needs.java-lts.outputs.major }}
+          check-latest: true
+      - name: Verify alternate diagnostic contract
+        run: python3 -m unittest discover -s scripts -p test_erdmaid_111_codeql_diagnostic.py
+      - name: Run nonpublishing exact-source compiler-overlay diagnostic
+        env:
+          ERDMAID_SETUP_JAVA_VERSION: ${{ steps.jdk.outputs.version }}
+          ERDMAID_SETUP_JAVA_PATH: ${{ steps.jdk.outputs.path }}
+        run: python3 scripts/erdmaid_111_codeql_diagnostic.py
