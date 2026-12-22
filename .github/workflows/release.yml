@@ -214,6 +214,7 @@ jobs:
           USE_V111_LOCAL_CODEQL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -248,6 +249,22 @@ jobs:
             echo "::error::Release tag is not reachable from reviewed main."
             exit 1
           }
+          if [ "$USE_V111_LOCAL_CODEQL" = true ]; then
+            git merge-base --is-ancestor "$WORKFLOW_SHA" origin/main || {
+              echo "::error::Workflow commit is not reachable from reviewed main."
+              exit 1
+            }
+            git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json" > "$RUNNER_TEMP/v111-approval.json"
+            python3 - "$RUNNER_TEMP/v111-approval.json" <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          record = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          expiry = datetime.fromisoformat(record["expires_at"].replace("Z", "+00:00"))
+          if not (datetime.now(timezone.utc) < expiry <= datetime(2026, 12, 29, tzinfo=timezone.utc)):
+              raise SystemExit("One-release v1.1.1 approval expired before publication.")
+          PY
+          fi
 
           release_json="$RUNNER_TEMP/release.json"
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" > "$release_json"

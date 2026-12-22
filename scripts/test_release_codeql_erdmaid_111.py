@@ -288,8 +288,11 @@ class ScopedDiagnosticTest(unittest.TestCase):
         for token in ("USE_V111_LOCAL_CODEQL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
                       "RUN_ATTEMPT: ${{ github.run_attempt }}",
                       "WORKFLOW_REF: ${{ github.ref }}",
+                      "WORKFLOW_SHA: ${{ github.sha }}",
                       'if [ "$USE_V111_LOCAL_CODEQL" = true ]; then',
-                      '[ "$RUN_ATTEMPT" != 1 ]'):
+                      '[ "$RUN_ATTEMPT" != 1 ]',
+                      'git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json"',
+                      "One-release v1.1.1 approval expired before publication."):
             self.assertIn(token, publish_job)
 
     def fake_hosted(self):
