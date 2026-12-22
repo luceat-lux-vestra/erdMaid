@@ -63,9 +63,11 @@ class ScopedDiagnosticTest(unittest.TestCase):
                 alternative.check_approval_window(bad, self.now)
         with tempfile.TemporaryDirectory() as temp:
             rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(self.record), encoding="utf-8")
+            self.assertEqual(alternative.main(["check-approval", str(rec_path)], now=self.now), 0)
             rec_path.write_text(json.dumps(dict(self.record, expires_at="2026-12-20T00:00:00Z")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "approval expired"):
-                alternative.main(["check-approval", str(rec_path)])
+                alternative.main(["check-approval", str(rec_path)], now=self.now)
 
     def test_wrong_edited_expired_or_ambiguous_owner_approval(self):
         cases = [
@@ -317,7 +319,7 @@ class ScopedDiagnosticTest(unittest.TestCase):
         )
         self.assertLess(
             publish_job.index("Verify v1.1.1 approval window before publication"),
-            publish_job.index("Publish verified artifact to JetBrains Marketplace"),
+            publish_job.index("Lock publication identity"),
         )
 
     def fake_hosted(self):

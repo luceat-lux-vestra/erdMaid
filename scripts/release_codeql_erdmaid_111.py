@@ -291,12 +291,12 @@ def maybe_verify(gate, sha: str, tag: str, repo: str, workflow_id: int,
             "local_java_kotlin": local, "hosted": hosted}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     import sys
     args = sys.argv[1:] if argv is None else argv
     if len(args) == 2 and args[0] == "check-approval":
         record = json.loads(Path(args[1]).read_text(encoding="utf-8"))
-        check_approval_window(record, datetime.now(timezone.utc))
+        check_approval_window(record, datetime.now(timezone.utc) if now is None else now)
         return 0
     raise SystemExit("usage: release_codeql_erdmaid_111.py check-approval <approval.json>")
 
