@@ -37,6 +37,8 @@ PRIVATE_PROOF_BASE64_SIZE = 27520
 PROOF_ENTRY_LIMIT = 200_000
 APPROVAL_DEADLINE = datetime(2026, 12, 29, tzinfo=timezone.utc)
 APPROVAL_START = datetime(2026, 12, 21, tzinfo=timezone.utc)
+# Bound by release.yml publish.timeout-minutes; the workflow contract test pins both.
+PUBLICATION_JOB_TIMEOUT_MINUTES = 90
 BASELINE_ERROR = "Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below 2.4.30"
 ROOT = Path(__file__).resolve().parent / "release-codeql-erdmaid-111"
 PROOF = {
@@ -81,6 +83,15 @@ def check_approval_window(record: dict, now: datetime) -> datetime:
                 for n in ("issue", "comment", "hosted_run")), "invalid approval identifiers")
     expiry = timestamp(record["expires_at"])
     require(now < expiry <= APPROVAL_DEADLINE, "approval expired or outside one-release window")
+    return expiry
+
+
+def check_publication_window(record: dict, now: datetime) -> datetime:
+    expiry = check_approval_window(record, now)
+    # Leave more than the entire existing publish job budget before expiry.
+    # This bounds the local launch window, not Marketplace processing or rollback.
+    require(expiry - now > timedelta(minutes=PUBLICATION_JOB_TIMEOUT_MINUTES),
+            "insufficient approval window for bounded publication")
     return expiry
 
 
@@ -294,11 +305,14 @@ def maybe_verify(gate, sha: str, tag: str, repo: str, workflow_id: int,
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     import sys
     args = sys.argv[1:] if argv is None else argv
-    if len(args) == 2 and args[0] == "check-approval":
+    if len(args) == 2 and args[0] in ("check-approval", "check-publication-window"):
         record = json.loads(Path(args[1]).read_text(encoding="utf-8"))
-        check_approval_window(record, datetime.now(timezone.utc) if now is None else now)
+        validate_window = (check_publication_window if args[0] == "check-publication-window"
+                           else check_approval_window)
+        validate_window(record, datetime.now(timezone.utc) if now is None else now)
         return 0
-    raise SystemExit("usage: release_codeql_erdmaid_111.py check-approval <approval.json>")
+    raise SystemExit("usage: release_codeql_erdmaid_111.py "
+                     "{check-approval|check-publication-window} <approval.json>")
 
 
 if __name__ == "__main__":

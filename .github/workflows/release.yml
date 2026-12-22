@@ -459,9 +459,11 @@ jobs:
         with:
           subject-path: ${{ steps.signed.outputs.path }}
 
+      # Do not enter the publication sequence near expiry: the exception-only
+      # launch window must exceed the existing 90-minute publish job budget.
       - name: Verify v1.1.1 approval window before publication
         if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
-        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"
 
       - name: Lock publication identity
         if: ${{ steps.state.outputs.publish == 'true' }}
@@ -487,11 +489,11 @@ jobs:
             }' > "$RUNNER_TEMP/erdmaid-release-identity.json"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"
 
-      # The pending identity upload can outlive an approval that was valid
-      # just before the lock. Fail closed; do not publish on an expired approval.
+      # The pending identity upload may consume the remaining safe launch window.
+      # Re-check immediately before invoking publishPlugin; preserve recovery state.
       - name: Re-verify v1.1.1 approval window immediately before publication
         if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
-        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"
 
       - name: Publish verified artifact to JetBrains Marketplace
         if: ${{ steps.state.outputs.publish == 'true' }}

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -73,6 +74,37 @@ class ScopedDiagnosticTest(unittest.TestCase):
             rec_path.write_text(json.dumps(dict(self.record, expires_at="2026-12-20T00:00:00Z")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "approval expired"):
                 alternative.main(["check-approval", str(rec_path)], now=self.now)
+
+    def test_publication_launch_window_helper_and_cli(self):
+        expiry = alternative.timestamp(self.record["expires_at"])
+        cutoff = expiry - timedelta(minutes=alternative.PUBLICATION_JOB_TIMEOUT_MINUTES)
+        with tempfile.TemporaryDirectory() as temp:
+            rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(self.record), encoding="utf-8")
+            command = ["check-publication-window", str(rec_path)]
+            # The same boundary applies before locking and immediately before publication.
+            for now, accepted in ((cutoff - timedelta(seconds=1), True), (cutoff, False),
+                                  (cutoff + timedelta(seconds=1), False),
+                                  (expiry - timedelta(seconds=1), False)):
+                with self.subTest(now=now):
+                    # Ordinary proof validation retains the existing deadline semantics.
+                    self.assertEqual(alternative.main(["check-approval", str(rec_path)], now=now), 0)
+                    if accepted:
+                        self.assertEqual(alternative.check_publication_window(self.record, now), expiry)
+                        self.assertEqual(alternative.main(command, now=now), 0)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "insufficient approval window"):
+                            alternative.check_publication_window(self.record, now)
+                        with self.assertRaisesRegex(ValueError, "insufficient approval window"):
+                            alternative.main(command, now=now)
+            with self.assertRaisesRegex(ValueError, "approval expired"):
+                alternative.main(command, now=expiry)
+            for invalid in (dict(self.record, expires_at="2026-12-29T00:00:01Z"),
+                            dict(self.record, expires_at="not-a-timestamp"),
+                            {k: v for k, v in self.record.items() if k != "expires_at"}):
+                rec_path.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    alternative.main(command, now=self.now)
 
     def test_wrong_edited_expired_or_ambiguous_owner_approval(self):
         cases = [
@@ -318,10 +350,19 @@ class ScopedDiagnosticTest(unittest.TestCase):
                       'git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json" > "$RUNNER_TEMP/v111-approval.json"',
                       "Verify v1.1.1 approval window before publication"):
             self.assertIn(token, publish_job)
+        # The proof source check keeps its original deadline semantics. The two
+        # publication-boundary checks require the additional bounded launch window.
         self.assertEqual(
             publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'),
-            3,
+            1,
         )
+        self.assertEqual(
+            publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"'),
+            2,
+        )
+        header = publish_job.split("\n    steps:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^    timeout-minutes: ([0-9]+)$", header),
+                         [str(alternative.PUBLICATION_JOB_TIMEOUT_MINUTES)])
         steps = publish_job.split("\n      - name: ")[1:]
         names = [step.split("\n", 1)[0] for step in steps]
         pre_lock = "Verify v1.1.1 approval window before publication"
@@ -332,7 +373,7 @@ class ScopedDiagnosticTest(unittest.TestCase):
         self.assertEqual(names[names.index(lock) + 1], pre_publish)
         self.assertEqual(names[names.index(pre_publish) + 1], publish)
         scope = "if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}"
-        command = 'run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'
+        command = 'run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"'
         for name in (pre_lock, pre_publish):
             with self.subTest(name=name):
                 step = steps[names.index(name)]
