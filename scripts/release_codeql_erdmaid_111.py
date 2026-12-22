@@ -116,6 +116,28 @@ def verify_approval(record: dict, repo: str, gh_json, now: datetime) -> None:
             "owner approval text does not bind this evidence, release and run")
 
 
+def publication_gh_json(endpoint: str) -> dict:
+    # This standalone publish-time check runs the reviewed verifier copied from
+    # the workflow commit, not a helper from the old release tag.
+    try:
+        result = json.loads(subprocess.check_output(
+            ["gh", "api", "--method", "GET", "--hostname", "github.com", endpoint],
+            text=True, stderr=subprocess.PIPE, timeout=30,
+        ))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError(f"erdMaid {TAG} local diagnostic: cannot re-read owner approval") from None
+    require(isinstance(result, dict), "invalid owner approval API response")
+    return result
+
+
+def check_publication_approval(record: dict, gh_json, clock) -> datetime:
+    now = clock()
+    check_publication_window(record, now)
+    verify_approval(record, REPOSITORY, gh_json, now)
+    # Account for the time spent on the read-only API calls too.
+    return check_publication_window(record, clock())
+
+
 def verify_local(evidence: Path, git) -> dict:
     require(git("rev-parse", "HEAD^{tree}") == TREE, "release tree does not match local proof")
     for name, digest in PROOF.items():
@@ -305,14 +327,24 @@ def maybe_verify(gate, sha: str, tag: str, repo: str, workflow_id: int,
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     import sys
     args = sys.argv[1:] if argv is None else argv
-    if len(args) == 2 and args[0] in ("check-approval", "check-publication-window"):
+    if len(args) == 2 and args[0] in ("check-approval", "check-publication-window",
+                                     "check-publication-approval"):
         record = json.loads(Path(args[1]).read_text(encoding="utf-8"))
-        validate_window = (check_publication_window if args[0] == "check-publication-window"
-                           else check_approval_window)
-        validate_window(record, datetime.now(timezone.utc) if now is None else now)
+
+        def clock() -> datetime:
+            return datetime.now(timezone.utc) if now is None else now
+
+        if args[0] == "check-publication-approval":
+            require(os.environ.get("GITHUB_REPOSITORY", "").casefold() == REPOSITORY.casefold(),
+                    "publication repository mismatch")
+            check_publication_approval(record, publication_gh_json, clock)
+        else:
+            validate_window = (check_publication_window if args[0] == "check-publication-window"
+                               else check_approval_window)
+            validate_window(record, clock())
         return 0
     raise SystemExit("usage: release_codeql_erdmaid_111.py "
-                     "{check-approval|check-publication-window} <approval.json>")
+                     "{check-approval|check-publication-window|check-publication-approval} <approval.json>")
 
 
 if __name__ == "__main__":

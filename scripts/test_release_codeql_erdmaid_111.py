@@ -106,6 +106,95 @@ class ScopedDiagnosticTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     alternative.main(command, now=self.now)
 
+    def test_publication_check_reloads_owner_and_comment_both_times(self):
+        repository_api = f"repos/{self.repo}"
+        comment_api = f"repos/{self.repo}/issues/comments/{self.record['comment']}"
+
+        def gh(command, **kwargs):
+            self.assertEqual(command[:6], ["gh", "api", "--method", "GET",
+                                          "--hostname", "github.com"])
+            self.assertEqual(kwargs, {"text": True, "stderr": subprocess.PIPE, "timeout": 30})
+            if command[6] == repository_api:
+                return json.dumps({"owner": self.owner, "full_name": self.repo})
+            self.assertEqual(command[6], comment_api)
+            return json.dumps(self.new_comment)
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"GITHUB_REPOSITORY": self.repo}), \
+             patch.object(subprocess, "check_output", side_effect=gh) as request:
+            rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(self.record), encoding="utf-8")
+            command = ["check-publication-approval", str(rec_path)]
+            self.assertEqual(alternative.main(command, now=self.now), 0)
+            self.assertEqual([c.args[0][-1] for c in request.call_args_list],
+                             [repository_api, comment_api])
+            # A previously valid pre-lock approval was edited before publication.
+            self.new_comment["updated_at"] = "2026-12-21T19:01:00Z"
+            with self.assertRaisesRegex(ValueError, "edited, future or out-of-window"):
+                alternative.main(command, now=self.now)
+            self.assertEqual([c.args[0][-1] for c in request.call_args_list],
+                             [repository_api, comment_api] * 2)
+
+    def test_publication_check_rejects_deleted_or_unavailable_comment(self):
+        repository = json.dumps({"owner": self.owner, "full_name": self.repo})
+        # Simulate API failures without using the network or logging diagnostic bodies.
+        failures = (
+            subprocess.CalledProcessError(1, ["gh"], stderr="synthetic deleted 404"),
+            subprocess.TimeoutExpired(["gh"], 30, stderr="synthetic timeout"),
+            OSError("synthetic gh unavailable"),
+            "synthetic invalid JSON",
+            "null",
+            "{}",
+        )
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"GITHUB_REPOSITORY": self.repo}):
+            rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(self.record), encoding="utf-8")
+            command = ["check-publication-approval", str(rec_path)]
+            for unavailable in failures:
+                with self.subTest(unavailable=str(unavailable)), \
+                     patch.object(subprocess, "check_output",
+                                  side_effect=[repository, unavailable]) as request, \
+                     self.assertRaises(ValueError) as error:
+                    alternative.main(command, now=self.now)
+                self.assertEqual(request.call_count, 2)
+                self.assertNotIn("synthetic", str(error.exception))
+
+    def test_publication_check_rejects_wrong_scope_or_expiry_before_api(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(subprocess, "check_output") as request:
+            rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(self.record), encoding="utf-8")
+            command = ["check-publication-approval", str(rec_path)]
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": "luceat-lux-vestra/zMyBatis"}):
+                with self.assertRaisesRegex(ValueError, "publication repository mismatch"):
+                    alternative.main(command, now=self.now)
+            cutoff = (alternative.timestamp(self.record["expires_at"])
+                      - timedelta(minutes=alternative.PUBLICATION_JOB_TIMEOUT_MINUTES))
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.repo}):
+                with self.assertRaisesRegex(ValueError, "insufficient approval window"):
+                    alternative.main(command, now=cutoff)
+            request.assert_not_called()
+
+    def test_publication_check_revalidates_window_after_api(self):
+        cutoff = (alternative.timestamp(self.record["expires_at"])
+                  - timedelta(minutes=alternative.PUBLICATION_JOB_TIMEOUT_MINUTES))
+        responses = {
+            f"repos/{self.repo}": {"owner": self.owner, "full_name": self.repo},
+            f"repos/{self.repo}/issues/comments/{self.record['comment']}": self.new_comment,
+        }
+        endpoints = []
+
+        def gh(endpoint):
+            endpoints.append(endpoint)
+            return responses[endpoint]
+
+        for after in (cutoff, cutoff + timedelta(seconds=1)):
+            with self.subTest(after=after), self.assertRaisesRegex(ValueError, "insufficient approval window"):
+                times = iter((cutoff - timedelta(seconds=1), after))
+                alternative.check_publication_approval(self.record, gh, lambda: next(times))
+        self.assertEqual(endpoints, list(responses) * 2)
+
     def test_wrong_edited_expired_or_ambiguous_owner_approval(self):
         cases = [
             ("owner account", "owner", {"id": 5}),
@@ -348,37 +437,39 @@ class ScopedDiagnosticTest(unittest.TestCase):
                       '[ "$RUN_ATTEMPT" != 1 ]',
                       'git show "${WORKFLOW_SHA}:scripts/release_codeql_erdmaid_111.py" > "$RUNNER_TEMP/release_codeql_erdmaid_111.py"',
                       'git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json" > "$RUNNER_TEMP/v111-approval.json"',
-                      "Verify v1.1.1 approval window before publication"):
+                      "Verify current v1.1.1 owner approval before publication"):
             self.assertIn(token, publish_job)
-        # The proof source check keeps its original deadline semantics. The two
-        # publication-boundary checks require the additional bounded launch window.
+        # The proof source check keeps its original deadline semantics. Both
+        # publication-boundary checks require live approval and a bounded launch window.
         self.assertEqual(
             publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'),
             1,
         )
         self.assertEqual(
-            publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"'),
+            publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval "$RUNNER_TEMP/v111-approval.json"'),
             2,
         )
         header = publish_job.split("\n    steps:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^      issues: (read)\b.*$", header), ["read"])
         self.assertEqual(re.findall(r"(?m)^    timeout-minutes: ([0-9]+)$", header),
                          [str(alternative.PUBLICATION_JOB_TIMEOUT_MINUTES)])
         steps = publish_job.split("\n      - name: ")[1:]
         names = [step.split("\n", 1)[0] for step in steps]
-        pre_lock = "Verify v1.1.1 approval window before publication"
+        pre_lock = "Verify current v1.1.1 owner approval before publication"
         lock = "Lock publication identity"
-        pre_publish = "Re-verify v1.1.1 approval window immediately before publication"
+        pre_publish = "Re-verify current v1.1.1 owner approval immediately before publication"
         publish = "Publish verified artifact to JetBrains Marketplace"
         self.assertEqual(names[names.index(pre_lock) + 1], lock)
         self.assertEqual(names[names.index(lock) + 1], pre_publish)
         self.assertEqual(names[names.index(pre_publish) + 1], publish)
         scope = "if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}"
-        command = 'run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"'
+        command = 'run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval "$RUNNER_TEMP/v111-approval.json"'
         for name in (pre_lock, pre_publish):
             with self.subTest(name=name):
                 step = steps[names.index(name)]
                 self.assertIn(scope, step)
                 self.assertIn(command, step)
+                self.assertIn("GH_TOKEN: ${{ github.token }}", step)
                 self.assertNotIn("continue-on-error", step)
 
     def fake_hosted(self):

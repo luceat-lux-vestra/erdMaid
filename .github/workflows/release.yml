@@ -191,6 +191,7 @@ jobs:
     environment: jetbrains-marketplace
     permissions:
       actions: read # Inspect trusted CodeQL evidence.
+      issues: read # Recheck the owner approval for the v1.1.1 exception.
       contents: write
       id-token: write
       attestations: write
@@ -461,9 +462,11 @@ jobs:
 
       # Do not enter the publication sequence near expiry: the exception-only
       # launch window must exceed the existing 90-minute publish job budget.
-      - name: Verify v1.1.1 approval window before publication
+      - name: Verify current v1.1.1 owner approval before publication
         if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
-        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval "$RUNNER_TEMP/v111-approval.json"
 
       - name: Lock publication identity
         if: ${{ steps.state.outputs.publish == 'true' }}
@@ -490,10 +493,13 @@ jobs:
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"
 
       # The pending identity upload may consume the remaining safe launch window.
-      # Re-check immediately before invoking publishPlugin; preserve recovery state.
-      - name: Re-verify v1.1.1 approval window immediately before publication
+      # Re-read the owner comment and recheck the window immediately before
+      # publishPlugin; preserve recovery state on a failed check.
+      - name: Re-verify current v1.1.1 owner approval immediately before publication
         if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
-        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-window "$RUNNER_TEMP/v111-approval.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval "$RUNNER_TEMP/v111-approval.json"
 
       - name: Publish verified artifact to JetBrains Marketplace
         if: ${{ steps.state.outputs.publish == 'true' }}

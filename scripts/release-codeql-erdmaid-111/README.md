@@ -67,7 +67,12 @@ check.
    Release workflow, only on protected `main` and only for the first attempt
    and tag `v1.1.1`. This is the ordinary publish workflow, not a dry run:
    after CodeQL verification, exact Qodana and the existing protected
-   signing/publication checks still apply. The default release-event and
+   signing/publication checks still apply. The publish job reads the exact
+   owner comment again before locking the publication identity and immediately
+   before invoking the Marketplace publish task. A deleted, edited, invalid or
+   unavailable approval, or insufficient remaining publication window, stops
+   the workflow; an already-uploaded pending identity retains its existing
+   manual-recovery requirement. The default release-event and
    ordinary manual paths continue to require the full native CodeQL gate.
    An explicit exception request cannot reload the default gate or dispatch
    a different scan when its private or hosted evidence is unavailable.
