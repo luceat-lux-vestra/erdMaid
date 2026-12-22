@@ -251,8 +251,9 @@ class ScopedDiagnosticTest(unittest.TestCase):
         for check in ("github.event_name == 'workflow_dispatch'", "inputs.use_v111_local_codeql",
                       "inputs.release_tag == 'v1.1.1'", "github.ref == 'refs/heads/main'",
                       "github.repository == 'luceat-lux-vestra/erdMaid'", "github.run_attempt == 1",
-                      "environment: erdmaid-111-codeql-evidence"):
+                      "environment: erdmaid-111-codeql-evidence", "ref: ${{ github.sha }}"):
             self.assertIn(check, scoped)
+        self.assertNotIn("ref: main", scoped)
         self.assertEqual(workflow.count(alternative.PRIVATE_PROOF_ENV), 2)
         self.assertNotIn("actions: write", scoped)
         self.assertNotIn("contents: write", scoped)
@@ -260,6 +261,7 @@ class ScopedDiagnosticTest(unittest.TestCase):
         self.assertNotIn(alternative.PRIVATE_PROOF_ENV, before)
         self.assertIn(alternative.PRIVATE_PROOF_ENV, exact_step)
         self.assertIn("--use-v111-local-codeql", exact_step)
+        self.assertNotIn("git ", exact_step)
         self.assertNotIn(alternative.PRIVATE_PROOF_ENV, normal + remaining)
         self.assertIn("needs: codeql_v111_local_proof", normal)
         self.assertIn("&& !(github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql)", normal)
@@ -268,16 +270,27 @@ class ScopedDiagnosticTest(unittest.TestCase):
         shell = shell.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         shell = textwrap.dedent(shell)
         valid = {"CHECKOUT_SHA": self.sha, "PROOF_JOB_RESULT": "success",
-                 "PROOF_SOURCE_SHA": self.sha, "RELEASE_TAG": self.tag}
+                 "PROOF_SOURCE_SHA": self.sha, "RELEASE_TAG": self.tag,
+                 "RUN_ATTEMPT": "1", "WORKFLOW_REF": "refs/heads/main"}
         for change, expected in (({}, 0), ({"CHECKOUT_SHA": "a" * 40}, 1),
                                  ({"PROOF_SOURCE_SHA": ""}, 1),
                                  ({"PROOF_JOB_RESULT": "skipped"}, 1),
                                  ({"PROOF_JOB_RESULT": "failure"}, 1),
+                                 ({"RUN_ATTEMPT": "2"}, 1),
+                                 ({"WORKFLOW_REF": "refs/tags/v1.1.1"}, 1),
                                  ({"RELEASE_TAG": "v1.1.2"}, 1)):
             with self.subTest(change=change):
                 result = subprocess.run(["bash", "-c", shell], env={**valid, **change},
                                         text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+        _, publish_job = remaining.split("\n  publish:\n", 1)
+        for token in ("USE_V111_LOCAL_CODEQL: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
+                      "RUN_ATTEMPT: ${{ github.run_attempt }}",
+                      "WORKFLOW_REF: ${{ github.ref }}",
+                      'if [ "$USE_V111_LOCAL_CODEQL" = true ]; then',
+                      '[ "$RUN_ATTEMPT" != 1 ]'):
+            self.assertIn(token, publish_job)
 
     def fake_hosted(self):
         event = "a" * 40
@@ -325,13 +338,28 @@ class ScopedDiagnosticTest(unittest.TestCase):
         with patch.object(gate, "gh_json", side_effect=lambda url: responses[url]), \
              patch.object(gate, "find_runs", return_value=history), \
              patch.object(gate, "intentional_schedule_skip", return_value=False), \
-             patch.object(gate, "download") as download, patch.object(gate, "verify_manifest"), \
-             patch.object(alternative, "check", return_value={"language": "actions", "results": 0}), \
-             patch.object(subprocess, "check_output", return_value=diagnostic), \
+             patch.object(gate, "download") as download, \
+             patch.object(gate, "verify_manifest") as verify_manifest, \
+             patch.object(alternative, "check", return_value={"language": "actions", "results": 0}) as sarif_check, \
+             patch.object(subprocess, "check_output", return_value=diagnostic) as check_output, \
              patch.object(subprocess, "run") as gitrun:
             gitrun.return_value.returncode = ancestor
             verdict = alternative.verify_hosted(self.record, self.repo, 300, gate)
-            self.assertEqual(download.call_count, 2)
+            self.assertEqual(
+                [(args[0], args[1], args[2]) for args, _ in download.call_args_list],
+                [
+                    (301, self.repo, f"codeql-source-{self.sha}-actions"),
+                    (301, self.repo, f"codeql-{self.sha}-actions"),
+                ],
+            )
+            verify_manifest.assert_called_once()
+            self.assertEqual(verify_manifest.call_args.args[1:], (self.sha, history[0], "actions"))
+            sarif_check.assert_called_once()
+            self.assertEqual(sarif_check.call_args.args[1:], ("actions", self.sha))
+            check_output.assert_called_once_with(
+                ["gh", "api", "--allow-escape-sequences", f"repos/{self.repo}/actions/jobs/303/logs"],
+                stderr=subprocess.PIPE,
+            )
             return verdict
 
     def test_verified_actions_and_failed_kotlin_are_distinct(self):
