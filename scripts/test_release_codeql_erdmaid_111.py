@@ -51,6 +51,22 @@ class ScopedDiagnosticTest(unittest.TestCase):
     def test_exact_owner_and_bound_statement(self):
         self.check_approval()
 
+    def test_check_approval_window_helper_and_cli(self):
+        alternative.check_approval_window(self.record, self.now)
+        for bad in (
+            dict(self.record, expires_at="2026-12-22T00:00:00Z"),
+            dict(self.record, expires_at="2026-12-29T00:00:01Z"),
+            dict(self.record, expires_at="not-a-timestamp"),
+            {k: v for k, v in self.record.items() if k != "expires_at"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                alternative.check_approval_window(bad, self.now)
+        with tempfile.TemporaryDirectory() as temp:
+            rec_path = Path(temp) / "approval.json"
+            rec_path.write_text(json.dumps(dict(self.record, expires_at="2026-12-20T00:00:00Z")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "approval expired"):
+                alternative.main(["check-approval", str(rec_path)])
+
     def test_wrong_edited_expired_or_ambiguous_owner_approval(self):
         cases = [
             ("owner account", "owner", {"id": 5}),
@@ -291,9 +307,18 @@ class ScopedDiagnosticTest(unittest.TestCase):
                       "WORKFLOW_SHA: ${{ github.sha }}",
                       'if [ "$USE_V111_LOCAL_CODEQL" = true ]; then',
                       '[ "$RUN_ATTEMPT" != 1 ]',
-                      'git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json"',
-                      "One-release v1.1.1 approval expired before publication."):
+                      'git show "${WORKFLOW_SHA}:scripts/release_codeql_erdmaid_111.py" > "$RUNNER_TEMP/release_codeql_erdmaid_111.py"',
+                      'git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json" > "$RUNNER_TEMP/v111-approval.json"',
+                      "Verify v1.1.1 approval window before publication"):
             self.assertIn(token, publish_job)
+        self.assertEqual(
+            publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'),
+            2,
+        )
+        self.assertLess(
+            publish_job.index("Verify v1.1.1 approval window before publication"),
+            publish_job.index("Publish verified artifact to JetBrains Marketplace"),
+        )
 
     def fake_hosted(self):
         event = "a" * 40

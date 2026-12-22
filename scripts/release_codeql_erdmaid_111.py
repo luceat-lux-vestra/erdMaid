@@ -73,7 +73,7 @@ def approval_text(record: dict) -> str:
             f"for hosted run {record['hosted_run']}; expires {record['expires_at']}.")
 
 
-def verify_approval(record: dict, repo: str, gh_json, now: datetime) -> None:
+def check_approval_window(record: dict, now: datetime) -> datetime:
     require(isinstance(record, dict) and set(record) ==
             {"schema", "issue", "comment", "hosted_run", "expires_at"}, "invalid approval record")
     require(type(record["schema"]) is int and record["schema"] == 1, "invalid approval schema")
@@ -81,6 +81,11 @@ def verify_approval(record: dict, repo: str, gh_json, now: datetime) -> None:
                 for n in ("issue", "comment", "hosted_run")), "invalid approval identifiers")
     expiry = timestamp(record["expires_at"])
     require(now < expiry <= APPROVAL_DEADLINE, "approval expired or outside one-release window")
+    return expiry
+
+
+def verify_approval(record: dict, repo: str, gh_json, now: datetime) -> None:
+    expiry = check_approval_window(record, now)
     repository = gh_json(f"repos/{repo}")
     owner = repository.get("owner") or {}
     require((repository.get("full_name") or "").casefold() == REPOSITORY.casefold() and
@@ -284,3 +289,17 @@ def maybe_verify(gate, sha: str, tag: str, repo: str, workflow_id: int,
     return {"mode": "owner-approved-local-diagnostic", "candidate_sha": sha,
             "release_tag": tag, "proofset_sha256": PROOFSET_SHA, "approval_comment": record["comment"],
             "local_java_kotlin": local, "hosted": hosted}
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "check-approval":
+        record = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        check_approval_window(record, datetime.now(timezone.utc))
+        return 0
+    raise SystemExit("usage: release_codeql_erdmaid_111.py check-approval <approval.json>")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

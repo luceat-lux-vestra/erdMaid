@@ -254,16 +254,10 @@ jobs:
               echo "::error::Workflow commit is not reachable from reviewed main."
               exit 1
             }
+            git show "${WORKFLOW_SHA}:scripts/release_codeql_verdict.py" > "$RUNNER_TEMP/release_codeql_verdict.py"
+            git show "${WORKFLOW_SHA}:scripts/release_codeql_erdmaid_111.py" > "$RUNNER_TEMP/release_codeql_erdmaid_111.py"
             git show "${WORKFLOW_SHA}:scripts/release-codeql-erdmaid-111/approval.json" > "$RUNNER_TEMP/v111-approval.json"
-            python3 - "$RUNNER_TEMP/v111-approval.json" <<'PY'
-          import json, sys
-          from datetime import datetime, timezone
-          from pathlib import Path
-          record = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          expiry = datetime.fromisoformat(record["expires_at"].replace("Z", "+00:00"))
-          if not (datetime.now(timezone.utc) < expiry <= datetime(2026, 12, 29, tzinfo=timezone.utc)):
-              raise SystemExit("One-release v1.1.1 approval expired before publication.")
-          PY
+            python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"
           fi
 
           release_json="$RUNNER_TEMP/release.json"
@@ -488,6 +482,10 @@ jobs:
               author_signed: true
             }' > "$RUNNER_TEMP/erdmaid-release-identity.json"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"
+
+      - name: Verify v1.1.1 approval window before publication
+        if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"
 
       - name: Publish verified artifact to JetBrains Marketplace
         if: ${{ steps.state.outputs.publish == 'true' }}
