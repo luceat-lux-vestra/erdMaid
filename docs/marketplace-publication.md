@@ -45,6 +45,18 @@ identity, reviewed-main ancestry, CodeQL, Qodana, rebuild/verifier, signing, pub
 checks as the normal release event. The effective plugin version is the tag with the leading `v`
 removed.
 
+**Scoped one-release CodeQL exception (`v1.1.1` only):** Because hosted CodeQL `2.27.7` does not yet
+extract Kotlin `2.5.0` (run `50902166162`), `release.yml` temporarily accepts an explicit
+first-attempt protected-`main` `workflow_dispatch` with `release_tag=v1.1.1` and
+`use_v111_local_codeql=true` for exact commit `265f7368ba5d5951d5b52ff2301fd07b4d3d1cce` (tree
+`f7b49bcd02d31d67e97f6f76c2266d57041c8f0d`). Activation requires the protected
+`erdmaid-111-codeql-evidence` environment secret, the reviewed owner approval record in
+`scripts/release-codeql-erdmaid-111/approval.json` (issue `#297`, expires `2026-12-28T23:59:59Z`),
+and verified hosted `CodeQL (actions)` evidence alongside the local Kotlin `2.4.21` CodeQL `2.27.7`
+SARIF verdict. The default `release: released` path, all other tags, and Qodana/verifier/signing/attestation
+gates remain unchanged. Remove this exception, its helper, and the `#296` diagnostic immediately after
+`v1.1.1` publication.
+
 ### CodeQL and Qodana execution cadence and release preflight
 
 Routine PR and `main` push CodeQL scans remain disabled. Full Actions and Java/Kotlin

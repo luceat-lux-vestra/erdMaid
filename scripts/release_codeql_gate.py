@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from release_codeql_verdict import check
+from release_codeql_erdmaid_111 import PRIVATE_PROOF_ENV, maybe_verify
 
 LANGUAGES = ("actions", "java-kotlin")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -95,11 +96,11 @@ def verify_run(run: dict, sha: str, workflow_id: int) -> bool:
     return run.get("display_title") == RUN_PREFIX + sha
 
 
-def verify_jobs(payload: dict, sha: str, modern: bool) -> None:
+def verify_jobs(payload: dict, sha: str, modern: bool, *, languages=LANGUAGES) -> None:
     jobs = payload.get("jobs")
     require(isinstance(jobs, list) and payload.get("total_count") == len(jobs),
             "incomplete CodeQL job listing")
-    expected_names = {f"CodeQL ({language})" for language in LANGUAGES}
+    expected_names = {f"CodeQL ({language})" for language in languages}
     allowed_names = expected_names | {GUARD_JOB}
     names = {j.get("name") for j in jobs if isinstance(j, dict)}
     require(names <= allowed_names, "unexpected CodeQL workflow job")
@@ -109,7 +110,7 @@ def verify_jobs(payload: dict, sha: str, modern: bool) -> None:
         require(guards[0].get("status") == "completed"
                 and guards[0].get("conclusion") == "success",
                 "CodeQL schedule guard did not complete successfully")
-    for language in LANGUAGES:
+    for language in languages:
         matches = [j for j in jobs if isinstance(j, dict)
                    and j.get("name") == f"CodeQL ({language})"]
         require(len(matches) == 1, f"missing or duplicate {language} CodeQL job")
@@ -132,13 +133,13 @@ def verify_jobs(payload: dict, sha: str, modern: bool) -> None:
 
 
 def verify_artifacts(payload: dict, sha: str, run_id: int, modern: bool,
-                     allow_missing: bool = False) -> dict | None:
+                     allow_missing: bool = False, *, languages=LANGUAGES) -> dict | None:
     items = payload.get("artifacts")
     require(isinstance(items, list) and payload.get("total_count") == len(items),
             "incomplete CodeQL artifact listing")
     found = {}
     missing = False
-    for language in LANGUAGES:
+    for language in languages:
         names = {"sarif": f"codeql-{sha}-{language}" if modern else
                  f"release-codeql-{sha}-{language}"}
         if modern:
@@ -293,12 +294,22 @@ def dispatch(repo: str, sha: str) -> None:
 
 
 def run_preflight(sha: str, tag: str, repo: str,
-                  timeout: int = WAIT_SECONDS, poll: int = POLL_SECONDS) -> dict:
+                  timeout: int = WAIT_SECONDS, poll: int = POLL_SECONDS,
+                  *, use_v111_local_codeql: bool = False,
+                  private_proof: str | None = None) -> dict:
     verify_source(sha, tag, repo)
     workflow = gh_json(f"repos/{repo}/actions/workflows/{WORKFLOW}")
     workflow_id = workflow.get("id")
     require(isinstance(workflow_id, int) and workflow_id > 0
             and workflow.get("state") == "active", "trusted CodeQL workflow unavailable")
+    if use_v111_local_codeql:
+        diagnostic = maybe_verify(sys.modules[__name__], sha, tag, repo, workflow_id,
+                                  private_proof=private_proof)
+        require(diagnostic is not None,
+                "requested v1.1.1 diagnostic has no applicable protected-main approval")
+        verify_source(sha, tag, repo)
+        return diagnostic
+    require(private_proof is None, "private proof must not be supplied to the normal CodeQL gate")
     selected = select_run(repo, sha, workflow_id)
     # A previously successful full scan whose original archive aged out is
     # skipped only after its identity and complete matrix were verified.
@@ -638,6 +649,8 @@ def self_test() -> None:
         assert result["execution"] == "dispatched"
         assert checks.call_count == 2 and regenerated.call_count == 1
     print("Exact-source CodeQL reuse/dispatch/join/wait negative controls passed")
+    from test_release_codeql_erdmaid_111 import self_test as test_diagnostic
+    test_diagnostic()
 
 
 def main() -> None:
@@ -645,7 +658,11 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--sha")
     parser.add_argument("--tag")
+    parser.add_argument("--use-v111-local-codeql", action="store_true")
     args = parser.parse_args()
+    # The private payload is consumed here, never inherited by Git/gh child
+    # processes or put into an argument, output, or runner summary.
+    private_proof = os.environ.pop(PRIVATE_PROOF_ENV, None)
     try:
         if args.self_test:
             self_test()
@@ -653,11 +670,19 @@ def main() -> None:
         if not args.sha or not args.tag:
             parser.error("--sha and --tag are required")
         proof = run_preflight(args.sha, args.tag,
-                              os.environ.get("GITHUB_REPOSITORY", ""))
-        print("Exact source CodeQL preflight accepted: " + json.dumps(proof, sort_keys=True))
+                              os.environ.get("GITHUB_REPOSITORY", ""),
+                              use_v111_local_codeql=args.use_v111_local_codeql,
+                              private_proof=private_proof)
+        diagnostic = proof.get("mode") == "owner-approved-local-diagnostic"
+        if diagnostic:
+            print("::warning::Exact Kotlin 2.5.0 CodeQL remains failed; accepting only the authorized "
+                  "erdMaid v1.1.1 local Kotlin 2.4.21 diagnostic as alternate release evidence.")
+        heading = "Owner-approved alternate release evidence" if diagnostic else "Exact-source CodeQL preflight"
+        console_title = heading if diagnostic else "Exact source CodeQL preflight"
+        print(console_title + " accepted: " + json.dumps(proof, sort_keys=True))
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                out.write("### Exact-source CodeQL preflight\n\n```json\n")
+                out.write(f"### {heading}\n\n```json\n")
                 out.write(json.dumps(proof, indent=2, sort_keys=True))
                 out.write("\n```\n")
     except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError,

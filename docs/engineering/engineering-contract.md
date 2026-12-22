@@ -297,7 +297,10 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
   must never publish.
 - Automated Marketplace updates are authorized only through `.github/workflows/release.yml` on the
   GitHub `release: released` event for a stable protected `vMAJOR.MINOR.PATCH` tag reachable from
-  reviewed `main`. PR/fork/main validation must never reach Marketplace authority.
+  reviewed `main` (or the explicit protected-`main` `workflow_dispatch` recovery/scoped `v1.1.1`
+  CodeQL exception documented in `docs/marketplace-publication.md` and `scripts/release-codeql-erdmaid-111/approval.json`,
+  refs `#297`, expiring `2026-12-28T23:59:59Z` and scheduled for removal right after `v1.1.1` publication).
+  PR/fork/main validation must never reach Marketplace authority.
 - Completed issue #134 established this release-authority transition. Production publication requires the
   `jetbrains-marketplace` environment and `PUBLISH_TOKEN`, `CERTIFICATE_CHAIN`, `PRIVATE_KEY`,
   and `PRIVATE_KEY_PASSWORD`; missing credentials fail before publication. Author signing,
