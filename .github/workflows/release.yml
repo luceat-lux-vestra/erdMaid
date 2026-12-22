@@ -487,6 +487,12 @@ jobs:
             }' > "$RUNNER_TEMP/erdmaid-release-identity.json"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"
 
+      # The pending identity upload can outlive an approval that was valid
+      # just before the lock. Fail closed; do not publish on an expired approval.
+      - name: Re-verify v1.1.1 approval window immediately before publication
+        if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
+        run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"
+
       - name: Publish verified artifact to JetBrains Marketplace
         if: ${{ steps.state.outputs.publish == 'true' }}
         env:

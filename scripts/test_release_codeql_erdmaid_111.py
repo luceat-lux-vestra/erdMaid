@@ -13,7 +13,7 @@ import textwrap
 import unittest
 import warnings
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -65,6 +65,11 @@ class ScopedDiagnosticTest(unittest.TestCase):
             rec_path = Path(temp) / "approval.json"
             rec_path.write_text(json.dumps(self.record), encoding="utf-8")
             self.assertEqual(alternative.main(["check-approval", str(rec_path)], now=self.now), 0)
+            # A valid approval at lock time may expire before the publish step.
+            expiry = alternative.timestamp(self.record["expires_at"])
+            self.assertEqual(alternative.main(["check-approval", str(rec_path)], now=expiry - timedelta(seconds=1)), 0)
+            with self.assertRaisesRegex(ValueError, "approval expired"):
+                alternative.main(["check-approval", str(rec_path)], now=expiry)
             rec_path.write_text(json.dumps(dict(self.record, expires_at="2026-12-20T00:00:00Z")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "approval expired"):
                 alternative.main(["check-approval", str(rec_path)], now=self.now)
@@ -315,12 +320,25 @@ class ScopedDiagnosticTest(unittest.TestCase):
             self.assertIn(token, publish_job)
         self.assertEqual(
             publish_job.count('python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'),
-            2,
+            3,
         )
-        self.assertLess(
-            publish_job.index("Verify v1.1.1 approval window before publication"),
-            publish_job.index("Lock publication identity"),
-        )
+        steps = publish_job.split("\n      - name: ")[1:]
+        names = [step.split("\n", 1)[0] for step in steps]
+        pre_lock = "Verify v1.1.1 approval window before publication"
+        lock = "Lock publication identity"
+        pre_publish = "Re-verify v1.1.1 approval window immediately before publication"
+        publish = "Publish verified artifact to JetBrains Marketplace"
+        self.assertEqual(names[names.index(pre_lock) + 1], lock)
+        self.assertEqual(names[names.index(lock) + 1], pre_publish)
+        self.assertEqual(names[names.index(pre_publish) + 1], publish)
+        scope = "if: ${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}"
+        command = 'run: python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-approval "$RUNNER_TEMP/v111-approval.json"'
+        for name in (pre_lock, pre_publish):
+            with self.subTest(name=name):
+                step = steps[names.index(name)]
+                self.assertIn(scope, step)
+                self.assertIn(command, step)
+                self.assertNotIn("continue-on-error", step)
 
     def fake_hosted(self):
         event = "a" * 40
