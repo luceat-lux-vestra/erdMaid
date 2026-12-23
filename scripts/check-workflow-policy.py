@@ -555,19 +555,17 @@ def check_qodana_release_boundary(root):
     except ValueError as error:
         raise ValueError("required Marketplace active binding or terminal release gate missing") from error
 
-    optional_shell_contract = {
+    # These three small, reviewed shell bodies are canonical, ordered contracts.
+    # Keep the complete selectors, arms, failure paths and command boundaries;
+    # semantic alternatives require review alongside the behavioral fixtures.
+    optional_shell_contract = [
+        'set -euo pipefail',
         'case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in',
         'false:skipped|true:success) ;;',
         '*) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;',
-    }
-    if (optional_env != optional_bindings or not release_step_unconditional(optional_step)
-            or release_named_steps(preflight)[0] != optional_step
-            or not optional_shell_contract <= set(optional_shell)
-            or not optional_shell_contract <= set(gate_shell)):
-        raise ValueError("required Marketplace optional proof-state contract missing")
-    # Check the reviewed mandatory success block as one ordered contract,
-    # including its failure handler, rather than accepting individual prefixes.
-    mandatory_gate_block = [
+        'esac',
+    ]
+    gate_shell_contract = optional_shell_contract + [
         '[ "$CODEQL_RESULT" = success ] &&',
         '[ "$QODANA_RESULT" = success ] &&',
         '[ "$JAVA_LTS_RESULT" = success ] &&',
@@ -575,11 +573,23 @@ def check_qodana_release_boundary(root):
         'echo "::error::Required Marketplace release job did not succeed."',
         'exit 1',
         '}',
+        'case "$DISPOSITION" in',
+        'published|verified-existing) ;;',
+        '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;',
+        'esac',
     ]
-    mandatory_gate_matches = sum(
-        gate_shell[offset:offset + len(mandatory_gate_block)] == mandatory_gate_block
-        for offset in range(len(gate_shell) - len(mandatory_gate_block) + 1)
-    )
+    publish_shell_contract = [
+        'set -euo pipefail',
+        'case "$PUBLISH_REQUIRED:$COMPLETE_OUTCOME" in',
+        'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;',
+        'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;',
+        '*) echo "::error::Publication did not reach a verified terminal state."; exit 1 ;;',
+        'esac',
+    ]
+    if (optional_env != optional_bindings or not release_step_unconditional(optional_step)
+            or release_named_steps(preflight)[0] != optional_step
+            or optional_shell != optional_shell_contract):
+        raise ValueError("required Marketplace optional proof-state contract missing")
     if gate_env != expected_gate_inputs:
         raise ValueError("required Marketplace active terminal gate binding missing")
     if (publisher_env != {
@@ -608,9 +618,7 @@ def check_qodana_release_boundary(root):
             or not release_step_unconditional(terminal_gate_step)
             or release_named_steps(gate) != [terminal_gate_step]
             or "secrets." in gate or "github.token" in gate
-            or mandatory_gate_matches != 1
-            or 'published|verified-existing) ;;' not in gate_shell
-            or '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;' not in gate_shell
+            or gate_shell != gate_shell_contract
             or not release_step_unconditional(terminal_publish_step, has_id=True)
             or release_named_steps(publisher)[-1] != terminal_publish_step
             or release_single_line_scalar(terminal_publish_step, "id", 8) != "terminal"
@@ -618,8 +626,7 @@ def check_qodana_release_boundary(root):
             or release_single_line_scalar(complete_step, "id", 8) != "publication-complete"
             or release_single_line_scalar(complete_step, "if", 8) != "${{ steps.state.outputs.publish == 'true' }}"
             or re.search(r"(?m)^        continue-on-error:", complete_step)
-            or 'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;' not in publish_shell
-            or 'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;' not in publish_shell):
+            or publish_shell != publish_shell_contract):
         raise ValueError("required Marketplace terminal release gate missing")
     check_marketplace_publication_receipt(publisher)
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")

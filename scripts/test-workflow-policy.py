@@ -445,6 +445,59 @@ def main():
         "required Marketplace optional proof-state contract",
     )
     expect_failure(
+        "release optional proof requires the reviewed selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in',
+            'case fixture in',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release terminal gate requires the reviewed disposition selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$DISPOSITION" in',
+            'case fixture in',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release Publisher disposition requires the reviewed selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$PUBLISH_REQUIRED:$COMPLETE_OUTCOME" in',
+            'case fixture in',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate shell may not contain unreviewed commands",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          [ "$CODEQL_RESULT" = success ] &&\n',
+            '          : # fixture\n          [ "$CODEQL_RESULT" = success ] &&\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release Publisher requires the disposition rejection arm",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '            *) echo "::error::Publication did not reach a verified terminal state."; exit 1 ;;\n',
+            '',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_success(
+        "release canonical literal shell tolerates an empty line",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          case "$DISPOSITION" in\n',
+            '\n          case "$DISPOSITION" in\n',
+        ),
+    )
+    expect_failure(
         "release terminal gate lacks Publisher result",
         lambda root: replace(
             os.path.join(root, ".github/workflows/release.yml"),
