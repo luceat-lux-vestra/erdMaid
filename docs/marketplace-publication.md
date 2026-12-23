@@ -154,6 +154,15 @@ For a new publication the workflow, in order:
 
 Ordinary PR/main workflows have no Marketplace or signing credentials and cannot publish.
 
+The release's optional local-proof job is expected to be skipped for normal native CodeQL use.
+A requested proof must succeed; all other optional-job results are rejected. Qodana and the
+publisher explicitly require success of each direct mandatory prerequisite (including the
+Java LTS resolver), without treating a skipped mandatory job as success. The nonprivileged
+Marketplace Release Gate checks every prerequisite and the publisher's terminal
+`published` or `verified-existing` disposition; skipped publication never constitutes success.
+The latter disposition requires the existing publication identity and signed asset validation.
+These workflow changes affect future reviewed release definitions, not historical immutable tags.
+
 ## Release environment and secrets
 
 The release job uses the GitHub environment `jetbrains-marketplace`. That environment must contain:

@@ -409,6 +409,87 @@ def main():
         "required Qodana release preflight",
     )
     expect_failure(
+        "release loses explicit mandatory Qodana success guard",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ !cancelled() }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release publication condition omits mandatory Qodana success",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release Publisher may continue after mandatory failure",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ always() }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release accepts failed optional proof",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'false:skipped|true:success) ;;',
+            'false:skipped|true:success|true:failure) ;;',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release terminal gate lacks Publisher result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "needs: [ codeql_v111_local_proof, codeql_preflight, qodana_preflight, java-lts, publish ]",
+            "needs: [ codeql_v111_local_proof, codeql_preflight, qodana_preflight, java-lts ]",
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate masks failures",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Require successful release prerequisites and verified publication\n',
+            '      - name: Require successful release prerequisites and verified publication\n        continue-on-error: true\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate skips mandatory failures",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Require successful release prerequisites and verified publication\n',
+            '      - name: Require successful release prerequisites and verified publication\n        if: success()\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate accepts no publication result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'published|verified-existing) ;;',
+            'published|verified-existing|pending) ;;',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate grants credentials",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '    timeout-minutes: 5\n    permissions: {}\n',
+            '    timeout-minutes: 5\n    permissions: {}\n    environment: jetbrains-marketplace\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
         "manual candidate bypasses Qodana dependency",
         lambda root: replace(
             os.path.join(root, ".github/workflows/marketplace-candidate.yml"),

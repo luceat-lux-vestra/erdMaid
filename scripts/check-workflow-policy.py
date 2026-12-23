@@ -12,6 +12,16 @@ SHA = re.compile(r"@[0-9a-f]{40}(?:\s+#.*)?$")
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 EPHEMERAL_WORKFLOW = re.compile(r"^(?:research|temporary|tmp|experiment)-.*\.(?:yml|yaml)$", re.IGNORECASE)
 
+RELEASE_QODANA_IF = (
+    "${{ !cancelled() && needs.codeql_preflight.result == 'success'"
+    " && needs.java-lts.result == 'success' }}"
+)
+RELEASE_PUBLISH_IF = (
+    "${{ !cancelled() && needs.codeql_preflight.result == 'success'"
+    " && needs.qodana_preflight.result == 'success'"
+    " && needs.java-lts.result == 'success' }}"
+)
+
 
 def fail(message):
     print(f"WORKFLOW POLICY ERROR: {message}", file=sys.stderr)
@@ -245,15 +255,73 @@ def check_qodana_release_boundary(root):
         jobs = read_jobs(read(name))
         prerequisite = jobs.get("qodana_preflight", "")
         downstream = jobs.get(consumer, "")
+        if name == "release.yml":
+            # Only reviewed explicit conjunctions may replace implicit success().
+            # They reject every failed/skipped/cancelled mandatory prerequisite while
+            # allowing the intentionally skipped transitive local-proof job.
+            expected_qodana_if = (RELEASE_QODANA_IF,)
+            expected_publish_if = (RELEASE_PUBLISH_IF,)
+            qodana_dependencies_ok = direct_needs(prerequisite) == {"codeql_preflight", "java-lts"}
+        else:
+            expected_qodana_if = expected_publish_if = ()
+            qodana_dependencies_ok = True
+        def job_conditions(job_text):
+            return tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", job_text))
         if ("uses: $/.github/workflows/qodana-scan.yml" not in prerequisite
                 or "candidate_sha: " + source not in prerequisite
-                or re.search(r"(?m)^    (?:if|continue-on-error):", prerequisite)
+                or not qodana_dependencies_ok
+                or job_conditions(prerequisite) != expected_qodana_if
+                or re.search(r"(?m)^    continue-on-error:", prerequisite)
                 or direct_needs(downstream) != required_needs
-                or re.search(r"(?m)^    (?:if|continue-on-error):", downstream)
+                or job_conditions(downstream) != expected_publish_if
+                or re.search(r"(?m)^    continue-on-error:", downstream)
                 or "QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}" not in downstream
                 or ('test "$tag_sha" = "$QODANA_SOURCE_SHA"' if name == "release.yml"
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
+    release = read_jobs(read("release.yml"))
+    preflight = release.get("codeql_preflight", "")
+    publisher = release.get("publish", "")
+    gate = release.get("release_gate", "")
+    gate_header = gate.split("\n    steps:", 1)[0]
+    # Fail closed if the optional state contract or nonprivileged terminal gate
+    # vanishes. Bind each direct job's real result and the publisher's final output.
+    expected_gate_needs = {"codeql_v111_local_proof", "codeql_preflight",
+                           "qodana_preflight", "java-lts", "publish"}
+    expected_gate_inputs = {
+        "LOCAL_PROOF_RESULT": "needs.codeql_v111_local_proof.result",
+        "CODEQL_RESULT": "needs.codeql_preflight.result",
+        "QODANA_RESULT": "needs.qodana_preflight.result",
+        "JAVA_LTS_RESULT": "needs.java-lts.result",
+        "PUBLISH_RESULT": "needs.publish.result",
+        "DISPOSITION": "needs.publish.outputs.disposition",
+    }
+    for token in ("LOCAL_PROOF_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
+                  "LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}",
+                  'false:skipped|true:success) ;;',
+                  '*) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;'):
+        if token not in preflight or token not in gate:
+            raise ValueError("required Marketplace optional proof-state contract missing")
+    if (direct_needs(preflight) != {"codeql_v111_local_proof"}
+            or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", preflight)) != ("${{ !cancelled() }}",)
+            or direct_needs(gate) != expected_gate_needs
+            or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", gate)) != ("${{ !cancelled() }}",)
+            or tuple(re.findall(r"(?m)^    permissions: (.+)$", gate_header)) != ("{}",)
+            or re.search(r"(?m)^    environment:", gate_header)
+            or re.search(r"(?m)^\s*continue-on-error:", gate)
+            or re.search(r"(?m)^        if:", gate)
+            or "secrets." in gate or "github.token" in gate
+            or any(f"{key}: ${{{{ {value} }}}}" not in gate
+                   for key, value in expected_gate_inputs.items())
+            or any('[ "$' + key + '" = success ]' not in gate
+                   for key in ("CODEQL_RESULT", "QODANA_RESULT", "JAVA_LTS_RESULT", "PUBLISH_RESULT"))
+            or 'published|verified-existing) ;;' not in gate
+            or '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;' not in gate
+            or "disposition: ${{ steps.terminal.outputs.disposition }}" not in publisher
+            or "COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}" not in publisher
+            or 'true:success) echo "disposition=published"' not in publisher
+            or 'false:skipped) echo "disposition=verified-existing"' not in publisher):
+        raise ValueError("required Marketplace terminal release gate missing")
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     validate_match = re.search(
         r'(?m)^      - name: Validate Marketplace candidate version\n'
@@ -392,7 +460,9 @@ def check_dependency_lifecycle(root):
                         or (not pure and "java-lts" not in direct_needs(job))
                         or re.search(r"(?m)^    continue-on-error:", job)
                         or re.search(r"(?m)^        continue-on-error:", step)
-                        or re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
+                        or (re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
+                            and not (path == ".github/workflows/release.yml" and job_id == "publish"
+                                     and re.findall(r"(?m)^    if:[ \t]*(.*)$", job) == [RELEASE_PUBLISH_IF]))
                         or re.search(r"(?m)^        if:.*\b(?:always|failure|cancelled)\s*\(", step)):
                     raise ValueError(f"{path}: Java lifecycle resolver/patch policy drift")
         if checked_java != text.count("actions/setup-java@"):

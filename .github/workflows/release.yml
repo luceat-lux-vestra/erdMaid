@@ -93,6 +93,18 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
     steps:
+      - name: Require expected optional CodeQL proof state
+        env:
+          LOCAL_PROOF_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
+          LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in
+            false:skipped|true:success) ;;
+            *) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;
+          esac
+
       - name: Fetch exact tag for candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,6 +188,9 @@ jobs:
   qodana_preflight:
     name: Release Qodana preflight
     needs: [ codeql_preflight, java-lts ]
+    # The unused local-proof job is intentionally skipped on a normal release.
+    # Require every direct mandatory prerequisite, not transitive success().
+    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.java-lts.result == 'success' }}
     uses: $/.github/workflows/qodana-scan.yml
     permissions:
       contents: read
@@ -185,7 +200,10 @@ jobs:
 
   publish:
     needs: [ codeql_preflight, qodana_preflight, java-lts ]
+    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}
     name: Publish signed plugin
+    outputs:
+      disposition: ${{ steps.terminal.outputs.disposition }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: jetbrains-marketplace
@@ -530,6 +548,7 @@ jobs:
         run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"
 
       - name: Mark publication complete
+        id: publication-complete
         if: ${{ steps.state.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -538,3 +557,54 @@ jobs:
           set -euo pipefail
           jq '.publication_state = "published"'             "$RUNNER_TEMP/erdmaid-release-identity.json"             > "$RUNNER_TEMP/erdmaid-release-published.json"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"
+
+      - name: Record verified publication disposition
+        id: terminal
+        env:
+          PUBLISH_REQUIRED: ${{ steps.state.outputs.publish }}
+          COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$PUBLISH_REQUIRED:$COMPLETE_OUTCOME" in
+            true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;
+            false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Publication did not reach a verified terminal state."; exit 1 ;;
+          esac
+
+  release_gate:
+    name: Marketplace Release Gate
+    # A skipped downstream job must not appear as a successful release.
+    needs: [ codeql_v111_local_proof, codeql_preflight, qodana_preflight, java-lts, publish ]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require successful release prerequisites and verified publication
+        env:
+          LOCAL_PROOF_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}
+          LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}
+          CODEQL_RESULT: ${{ needs.codeql_preflight.result }}
+          QODANA_RESULT: ${{ needs.qodana_preflight.result }}
+          JAVA_LTS_RESULT: ${{ needs.java-lts.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          DISPOSITION: ${{ needs.publish.outputs.disposition }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in
+            false:skipped|true:success) ;;
+            *) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;
+          esac
+          [ "$CODEQL_RESULT" = success ] &&
+            [ "$QODANA_RESULT" = success ] &&
+            [ "$JAVA_LTS_RESULT" = success ] &&
+            [ "$PUBLISH_RESULT" = success ] || {
+              echo "::error::Required Marketplace release job did not succeed."
+              exit 1
+            }
+          case "$DISPOSITION" in
+            published|verified-existing) ;;
+            *) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;
+          esac
