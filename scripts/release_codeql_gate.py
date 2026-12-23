@@ -28,6 +28,7 @@ TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 WORKFLOW = "codeql.yml"
 RUN_PREFIX = "CodeQL source "
 GUARD_JOB = "CodeQL schedule guard"
+JAVA_LTS_JOB = "java-lts / resolve"
 WAIT_SECONDS = 80 * 60
 POLL_SECONDS = 15
 
@@ -101,9 +102,21 @@ def verify_jobs(payload: dict, sha: str, modern: bool, *, languages=LANGUAGES) -
     require(isinstance(jobs, list) and payload.get("total_count") == len(jobs),
             "incomplete CodeQL job listing")
     expected_names = {f"CodeQL ({language})" for language in languages}
+    # Current CodeQL resolves the maintenance JDK in a reusable workflow.
+    # Keep historic evidence valid, but recognize only this exact auxiliary
+    # job name on modern scans and require a successful terminal result.
     allowed_names = expected_names | {GUARD_JOB}
-    names = {j.get("name") for j in jobs if isinstance(j, dict)}
+    if modern:
+        allowed_names.add(JAVA_LTS_JOB)
+    require(all(isinstance(j, dict) for j in jobs), "malformed CodeQL workflow job")
+    names = {j.get("name") for j in jobs}
     require(names <= allowed_names, "unexpected CodeQL workflow job")
+    resolvers = [j for j in jobs if j.get("name") == JAVA_LTS_JOB]
+    require(len(resolvers) <= 1, "duplicate CodeQL Java LTS resolver job")
+    if resolvers:
+        require(resolvers[0].get("status") == "completed"
+                and resolvers[0].get("conclusion") == "success",
+                "CodeQL Java LTS resolver did not complete successfully")
     guards = [j for j in jobs if isinstance(j, dict) and j.get("name") == GUARD_JOB]
     require(len(guards) <= 1, "duplicate CodeQL schedule guard job")
     if guards:
@@ -444,6 +457,7 @@ def self_test() -> None:
          "conclusion": "success", "head_sha": other, "steps": steps}
         for language in LANGUAGES]}
     verify_jobs(jobs, sha, True)
+    verify_jobs(jobs, sha, False)
     guarded_jobs = json.loads(json.dumps(jobs))
     guarded_jobs["jobs"].insert(0, {
         "name": GUARD_JOB, "status": "completed", "conclusion": "success",
@@ -451,6 +465,12 @@ def self_test() -> None:
     })
     guarded_jobs["total_count"] = 3
     verify_jobs(guarded_jobs, sha, True)
+    resolver_job = {"name": JAVA_LTS_JOB, "status": "completed",
+                    "conclusion": "success", "head_sha": other, "steps": []}
+    resolved_jobs = json.loads(json.dumps(guarded_jobs))
+    resolved_jobs["jobs"].insert(1, resolver_job)
+    resolved_jobs["total_count"] = 4
+    verify_jobs(resolved_jobs, sha, True)
     skipped_schedule = dict(modern, event="schedule", head_sha=sha)
     skipped_jobs = {"total_count": 3, "jobs": [{
         "name": GUARD_JOB, "status": "completed", "conclusion": "success"
@@ -513,6 +533,24 @@ def self_test() -> None:
     bad_jobs = json.loads(json.dumps(jobs))
     bad_jobs["jobs"][0]["name"] = "CodeQL (other)"
     reject(lambda: verify_jobs(bad_jobs, sha, True), "unexpected CodeQL workflow job")
+    reject(lambda: verify_jobs(resolved_jobs, sha, False), "unexpected CodeQL workflow job")
+    for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
+                   {"conclusion": "skipped"}, {"status": "in_progress", "conclusion": None},
+                   {"conclusion": None}):
+        bad_resolver = json.loads(json.dumps(resolved_jobs))
+        bad_resolver["jobs"][1].update(change)
+        reject(lambda: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
+    duplicate_resolver = json.loads(json.dumps(resolved_jobs))
+    duplicate_resolver["jobs"].append(resolver_job)
+    duplicate_resolver["total_count"] += 1
+    reject(lambda: verify_jobs(duplicate_resolver, sha, True), "duplicate CodeQL Java LTS resolver")
+    unknown_job = json.loads(json.dumps(resolved_jobs))
+    unknown_job["jobs"][1]["name"] = "java-lts / unexpected"
+    reject(lambda: verify_jobs(unknown_job, sha, True), "unexpected CodeQL workflow job")
+    malformed_job = json.loads(json.dumps(resolved_jobs))
+    malformed_job["jobs"].append(None)
+    malformed_job["total_count"] += 1
+    reject(lambda: verify_jobs(malformed_job, sha, True), "malformed CodeQL workflow job")
     bad_guard = json.loads(json.dumps(guarded_jobs))
     bad_guard["jobs"][0]["conclusion"] = "failure"
     reject(lambda: verify_jobs(bad_guard, sha, True), "schedule guard")
