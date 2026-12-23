@@ -490,6 +490,96 @@ def main():
         "required Marketplace terminal release gate",
     )
     expect_failure(
+        "release terminal result cannot be supplied by a comment and substituted value",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}',
+            '          # PUBLISH_RESULT: ${{ needs.publish.result }}\n          PUBLISH_RESULT: success',
+        ),
+        "required Marketplace active terminal gate binding",
+    )
+    expect_failure(
+        "release terminal disposition requires its active output binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          DISPOSITION: ${{ needs.publish.outputs.disposition }}',
+            '          # DISPOSITION: ${{ needs.publish.outputs.disposition }}\n          DISPOSITION: published',
+        ),
+        "required Marketplace active terminal gate binding",
+    )
+    expect_failure(
+        "release rejects duplicate terminal binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}',
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}\n          PUBLISH_RESULT: ${{ needs.publish.result }}',
+        ),
+        "required Marketplace active binding",
+    )
+    expect_failure(
+        "release normal preflight requires active optional-proof state",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}',
+            '          # LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}\n          LOCAL_PROOF_RESULT: skipped',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release Publisher disposition requires actual completion state",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}',
+            '          # COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}\n          COMPLETE_OUTCOME: success',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Publisher job output requires actual terminal step output",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      disposition: ${{ steps.terminal.outputs.disposition }}',
+            '      # disposition: ${{ steps.terminal.outputs.disposition }}\n      disposition: published',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Qodana requires active candidate source binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}',
+            '      # candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}\n      candidate_sha: invalid',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Publisher requires active exact-source binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}',
+            '          # QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}\n          QODANA_SOURCE_SHA: invalid',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release rejects duplicate mandatory dependencies",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '    needs: [ codeql_preflight, java-lts ]',
+            '    needs: [ codeql_preflight, java-lts, java-lts ]',
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release Publisher terminal step may not mask failure",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Record verified publication disposition\n',
+            '      - name: Record verified publication disposition\n        continue-on-error: true\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
         "manual candidate bypasses Qodana dependency",
         lambda root: replace(
             os.path.join(root, ".github/workflows/marketplace-candidate.yml"),

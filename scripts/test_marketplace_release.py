@@ -107,29 +107,51 @@ class MarketplaceReleaseTest(unittest.TestCase):
                 self.assertEqual(fixture.returncode == 0,
                                  (requested, result) in {("true", "success"), ("false", "skipped")})
 
+    def evaluate_release_condition(self, condition, results, cancelled):
+        """Evaluate only the restricted conjunction used by this workflow.
+
+        This independently interprets the actual expression, not the expected
+        dependency list. It is not a GitHub runner emulator; syntax is checked
+        separately by actionlint.
+        """
+        expression = re.fullmatch(r"\$\{\{ (.+) \}\}", condition)
+        self.assertIsNotNone(expression)
+        def evaluate(term):
+            if term == "!cancelled()":
+                return not cancelled
+            match = re.fullmatch(r"needs[.]([A-Za-z0-9_-]+)[.]result == 'success'", term)
+            self.assertIsNotNone(match, f"unsupported release condition term: {term}")
+            return results.get(match[1]) == "success"
+        return all([evaluate(term) for term in expression[1].split(" && ")])
+
     def test_mandatory_dependency_status_truth_table(self):
-        # Model only the restricted conjunction found in the actual workflow.
-        # This is not a GitHub runner simulation; actionlint verifies syntax.
-        for job, expected in (
+        for job, mandatory in (
             ("qodana_preflight", ("codeql_preflight", "java-lts")),
             ("publish", ("codeql_preflight", "qodana_preflight", "java-lts")),
         ):
             condition, = re.findall(r"(?m)^    if: (.+)$", self.job(job))
-            self.assertTrue(condition.startswith("${{ ") and condition.endswith(" }}"))
-            terms = condition[4:-3].split(" && ")
-            self.assertEqual(terms[0], "!cancelled()")
-            proven = tuple(re.fullmatch(r"needs[.]([A-Za-z0-9_-]+)[.]result == 'success'", term).group(1)
-                           for term in terms[1:])
-            self.assertEqual(proven, expected)
-            # Exhaustively exercise all mandatory job result combinations and
-            # cancellation; an unrelated skipped optional ancestor is allowed.
+            names = (*mandatory, "codeql_v111_local_proof")
             statuses = ("success", "failure", "cancelled", "skipped", "unexpected", "")
-            for cancelled, *results in itertools.product((False, True), *([statuses] * len(expected))):
-                with self.subTest(job=job, cancelled=cancelled, results=results):
-                    needs = dict(zip(expected, results))
-                    observed = not cancelled and all(needs[key] == "success" for key in proven)
-                    desired = not cancelled and results == ["success"] * len(expected)
-                    self.assertEqual(observed, desired)
+            # Deliberately include the optional transitive ancestor among test
+            # inputs: its skipped state must not decide either downstream gate.
+            # The oracle is independently fixed by the mandatory contract.
+            for cancelled, *values in itertools.product((False, True), *([statuses] * len(names))):
+                with self.subTest(job=job, cancelled=cancelled, values=values):
+                    results = dict(zip(names, values))
+                    observed = self.evaluate_release_condition(condition, results, cancelled)
+                    expected = not cancelled and all(results[key] == "success" for key in mandatory)
+                    self.assertEqual(observed, expected)
+
+    def test_condition_evaluator_checks_actual_terms(self):
+        # Harmless fictional dependencies validate the restricted evaluator
+        # independently of the production workflow's fixed mandatory list.
+        sample = "${{ !cancelled() && needs.a.result == 'success' && needs.b.result == 'success' }}"
+        self.assertTrue(self.evaluate_release_condition(sample, {"a": "success", "b": "success"}, False))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success", "b": "skipped"}, False))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success", "b": "success"}, True))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success"}, False))
+        with self.assertRaises(AssertionError):
+            self.evaluate_release_condition("${{ unknown() }}", {}, False)
 
     def test_publisher_reports_only_verified_terminal_disposition(self):
         shell = self.step_shell("publish", "Record verified publication disposition")

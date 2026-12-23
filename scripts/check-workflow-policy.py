@@ -226,6 +226,99 @@ def check_qodana_config_authority(root):
             raise ValueError(f"{name} duplicates Qodana linter authority")
 
 
+def release_named_steps(job):
+    """Return active named steps under the repository's canonical block layout."""
+    return re.split(r"(?m)^      - ", job)[1:]
+
+
+def release_named_step(job, name):
+    matches = [step for step in release_named_steps(job)
+               if step.splitlines() and step.splitlines()[0] == f"name: {name}"]
+    if len(matches) != 1:
+        raise ValueError("required Marketplace release step missing or duplicated")
+    return matches[0]
+
+
+def release_block_mapping(text, field, indentation):
+    """Accept only a simple active block mapping at the exact field indentation.
+
+    These release contracts deliberately use canonical scalar expressions. A
+    comment, duplicate key, flow mapping, tag, anchor, merge or malformed value
+    cannot satisfy the expected active assignment. Full YAML syntax is checked
+    independently by actionlint.
+    """
+    lines = text.splitlines()
+    header = re.compile(rf"^{' ' * indentation}{re.escape(field)}[ \t]*:[ \t]*(.*)$")
+    matches = [(i, header.fullmatch(line).group(1)) for i, line in enumerate(lines)
+               if header.fullmatch(line)]
+    if (len(matches) != 1 or matches[0][1]
+            or lines[matches[0][0]] != " " * indentation + field + ":"):
+        raise ValueError("required Marketplace release mapping missing or malformed")
+    result = {}
+    entry = re.compile(rf"^{' ' * (indentation + 2)}([A-Za-z0-9_-]+):[ \t]+([^ \t].*)$")
+    for line in lines[matches[0][0] + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) <= indentation:
+            break
+        match = entry.fullmatch(line)
+        if not match or match[1] in result:
+            raise ValueError("required Marketplace release mapping malformed or duplicated")
+        result[match[1]] = match[2]
+    if not result:
+        raise ValueError("required Marketplace release mapping empty")
+    return result
+
+
+def release_shell_lines(step):
+    """Read actual literal shell lines, not tokens elsewhere in a job."""
+    lines = step.splitlines()
+    headers = [i for i, line in enumerate(lines) if line == "        run: |"]
+    if len(headers) != 1:
+        raise ValueError("required Marketplace release shell missing or malformed")
+    result = []
+    for line in lines[headers[0] + 1:]:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" ")) <= 8:
+            break
+        result.append(line.strip())
+    return result
+
+
+def release_direct_needs(job):
+    """Parse the canonical scalar/inline list, rejecting duplicate dependencies."""
+    matches = re.findall(r"(?m)^    needs:[ \t]*(.*)$", job)
+    if len(matches) != 1:
+        return set()
+    value = matches[0].strip()
+    names = [part.strip() for part in value[1:-1].split(",")] if (
+        value.startswith("[") and value.endswith("]")) else [value]
+    if (not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names)
+            or len(names) != len(set(names))):
+        return set()
+    return set(names)
+
+
+def release_active_fields(text, indentation):
+    fields = []
+    for line in text.splitlines():
+        if (not line.strip() or line.lstrip().startswith("#")
+                or len(line) - len(line.lstrip(" ")) != indentation):
+            continue
+        match = re.fullmatch(rf"^{' ' * indentation}([A-Za-z0-9_-]+):.*$", line)
+        if not match or match[1] in fields:
+            return set()
+        fields.append(match[1])
+    return set(fields)
+
+
+def release_step_unconditional(step, *, has_id=False):
+    expected = {"env", "shell", "run"} | ({"id"} if has_id else set())
+    return (release_active_fields(step, 8) == expected
+            and re.findall(r"(?m)^        shell:[ \t]*(.*)$", step) == ["bash"])
+
+
 def check_qodana_release_boundary(root):
     workflows = os.path.join(root, ".github", "workflows")
     def read(name):
@@ -261,10 +354,12 @@ def check_qodana_release_boundary(root):
             # allowing the intentionally skipped transitive local-proof job.
             expected_qodana_if = (RELEASE_QODANA_IF,)
             expected_publish_if = (RELEASE_PUBLISH_IF,)
-            qodana_dependencies_ok = direct_needs(prerequisite) == {"codeql_preflight", "java-lts"}
+            qodana_dependencies_ok = release_direct_needs(prerequisite) == {"codeql_preflight", "java-lts"}
+            downstream_needs = release_direct_needs(downstream)
         else:
             expected_qodana_if = expected_publish_if = ()
             qodana_dependencies_ok = True
+            downstream_needs = direct_needs(downstream)
         def job_conditions(job_text):
             return tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", job_text))
         if ("uses: $/.github/workflows/qodana-scan.yml" not in prerequisite
@@ -272,7 +367,7 @@ def check_qodana_release_boundary(root):
                 or not qodana_dependencies_ok
                 or job_conditions(prerequisite) != expected_qodana_if
                 or re.search(r"(?m)^    continue-on-error:", prerequisite)
-                or direct_needs(downstream) != required_needs
+                or downstream_needs != required_needs
                 or job_conditions(downstream) != expected_publish_if
                 or re.search(r"(?m)^    continue-on-error:", downstream)
                 or "QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}" not in downstream
@@ -288,39 +383,88 @@ def check_qodana_release_boundary(root):
     # vanishes. Bind each direct job's real result and the publisher's final output.
     expected_gate_needs = {"codeql_v111_local_proof", "codeql_preflight",
                            "qodana_preflight", "java-lts", "publish"}
-    expected_gate_inputs = {
-        "LOCAL_PROOF_RESULT": "needs.codeql_v111_local_proof.result",
-        "CODEQL_RESULT": "needs.codeql_preflight.result",
-        "QODANA_RESULT": "needs.qodana_preflight.result",
-        "JAVA_LTS_RESULT": "needs.java-lts.result",
-        "PUBLISH_RESULT": "needs.publish.result",
-        "DISPOSITION": "needs.publish.outputs.disposition",
+    optional_bindings = {
+        "LOCAL_PROOF_REQUESTED": "${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
+        "LOCAL_PROOF_RESULT": "${{ needs.codeql_v111_local_proof.result }}",
     }
-    for token in ("LOCAL_PROOF_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
-                  "LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}",
-                  'false:skipped|true:success) ;;',
-                  '*) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;'):
-        if token not in preflight or token not in gate:
-            raise ValueError("required Marketplace optional proof-state contract missing")
-    if (direct_needs(preflight) != {"codeql_v111_local_proof"}
+    expected_gate_inputs = {
+        **optional_bindings,
+        "CODEQL_RESULT": "${{ needs.codeql_preflight.result }}",
+        "QODANA_RESULT": "${{ needs.qodana_preflight.result }}",
+        "JAVA_LTS_RESULT": "${{ needs.java-lts.result }}",
+        "PUBLISH_RESULT": "${{ needs.publish.result }}",
+        "DISPOSITION": "${{ needs.publish.outputs.disposition }}",
+    }
+    try:
+        optional_step = release_named_step(preflight, "Require expected optional CodeQL proof state")
+        terminal_gate_step = release_named_step(gate, "Require successful release prerequisites and verified publication")
+        terminal_publish_step = release_named_step(publisher, "Record verified publication disposition")
+        source_step = release_named_step(publisher, "Prove release identity and reviewed-main ancestry")
+        complete_step = release_named_step(publisher, "Mark publication complete")
+        optional_env = release_block_mapping(optional_step, "env", 8)
+        gate_env = release_block_mapping(terminal_gate_step, "env", 8)
+        publisher_env = release_block_mapping(terminal_publish_step, "env", 8)
+        source_env = release_block_mapping(source_step, "env", 8)
+        publisher_outputs = release_block_mapping(publisher, "outputs", 4)
+        preflight_outputs = release_block_mapping(preflight, "outputs", 4)
+        qodana_inputs = release_block_mapping(release.get("qodana_preflight", ""), "with", 4)
+        optional_shell = release_shell_lines(optional_step)
+        gate_shell = release_shell_lines(terminal_gate_step)
+        publish_shell = release_shell_lines(terminal_publish_step)
+    except ValueError as error:
+        raise ValueError("required Marketplace active binding or terminal release gate missing") from error
+
+    optional_shell_contract = {
+        'case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in',
+        'false:skipped|true:success) ;;',
+        '*) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;',
+    }
+    if (optional_env != optional_bindings or not release_step_unconditional(optional_step)
+            or release_named_steps(preflight)[0] != optional_step
+            or not optional_shell_contract <= set(optional_shell)
+            or not optional_shell_contract <= set(gate_shell)):
+        raise ValueError("required Marketplace optional proof-state contract missing")
+    if gate_env != expected_gate_inputs:
+        raise ValueError("required Marketplace active terminal gate binding missing")
+    if (publisher_env != {
+                "PUBLISH_REQUIRED": "${{ steps.state.outputs.publish }}",
+                "COMPLETE_OUTCOME": "${{ steps.publication-complete.outcome }}",
+            }
+            or publisher_outputs != {"disposition": "${{ steps.terminal.outputs.disposition }}"}
+            or preflight_outputs != {"candidate_sha": "${{ steps.candidate.outputs.sha }}"}
+            or qodana_inputs != {
+                "java_lts": "${{ needs.java-lts.outputs.major }}",
+                "candidate_sha": "${{ needs.codeql_preflight.outputs.candidate_sha }}",
+            }
+            or source_env.get("CODEQL_SOURCE_SHA") != "${{ needs.codeql_preflight.outputs.candidate_sha }}"
+            or source_env.get("QODANA_SOURCE_SHA") != "${{ needs.qodana_preflight.outputs.candidate_sha }}"):
+        raise ValueError("required Marketplace active release-source or disposition binding missing")
+    if (release_direct_needs(preflight) != {"codeql_v111_local_proof"}
             or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", preflight)) != ("${{ !cancelled() }}",)
-            or direct_needs(gate) != expected_gate_needs
+            or release_direct_needs(gate) != expected_gate_needs
             or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", gate)) != ("${{ !cancelled() }}",)
+            or release_active_fields(gate_header, 4) != {
+                "name", "needs", "if", "runs-on", "timeout-minutes", "permissions",
+            }
             or tuple(re.findall(r"(?m)^    permissions: (.+)$", gate_header)) != ("{}",)
             or re.search(r"(?m)^    environment:", gate_header)
             or re.search(r"(?m)^\s*continue-on-error:", gate)
-            or re.search(r"(?m)^        if:", gate)
+            or not release_step_unconditional(terminal_gate_step)
+            or release_named_steps(gate) != [terminal_gate_step]
             or "secrets." in gate or "github.token" in gate
-            or any(f"{key}: ${{{{ {value} }}}}" not in gate
-                   for key, value in expected_gate_inputs.items())
-            or any('[ "$' + key + '" = success ]' not in gate
+            or any(not any(line.startswith('[ "$' + key + '" = success ]') for line in gate_shell)
                    for key in ("CODEQL_RESULT", "QODANA_RESULT", "JAVA_LTS_RESULT", "PUBLISH_RESULT"))
-            or 'published|verified-existing) ;;' not in gate
-            or '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;' not in gate
-            or "disposition: ${{ steps.terminal.outputs.disposition }}" not in publisher
-            or "COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}" not in publisher
-            or 'true:success) echo "disposition=published"' not in publisher
-            or 'false:skipped) echo "disposition=verified-existing"' not in publisher):
+            or 'published|verified-existing) ;;' not in gate_shell
+            or '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;' not in gate_shell
+            or not release_step_unconditional(terminal_publish_step, has_id=True)
+            or release_named_steps(publisher)[-1] != terminal_publish_step
+            or re.findall(r"(?m)^        id:[ \t]*(.*)$", terminal_publish_step) != ["terminal"]
+            or release_active_fields(complete_step, 8) != {"id", "if", "env", "shell", "run"}
+            or re.findall(r"(?m)^        id:[ \t]*(.*)$", complete_step) != ["publication-complete"]
+            or re.findall(r"(?m)^        if:[ \t]*(.*)$", complete_step) != ["${{ steps.state.outputs.publish == 'true' }}"]
+            or re.search(r"(?m)^        continue-on-error:", complete_step)
+            or 'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;' not in publish_shell
+            or 'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;' not in publish_shell):
         raise ValueError("required Marketplace terminal release gate missing")
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     validate_match = re.search(
