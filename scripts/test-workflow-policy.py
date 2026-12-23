@@ -279,26 +279,57 @@ def check_readme_packaging_scope():
 
 
 def check_publisher_step_policy_fixtures():
-    check = runpy.run_path(CHECKER)["check_marketplace_publisher_step_policy"]
+    policy = runpy.run_path(CHECKER)
+    check = policy["check_publisher_step_contract"]
+    describe = policy["publisher_step"]
     prefix = "  fixture:\n    steps:\n"
-    steps = ["      - name: Fixture one\n        run: echo fixture\n",
-             "      - name: Fixture two\n        run: echo fixture\n"]
-    check(prefix + "".join(steps))
+    contract = (
+        describe("Fixture one", env=False),
+        describe("Fixture two", "fixture-condition", env=False),
+        describe("Fixture three", "fixture-approval", identity="receipt", env=False),
+    )
+    steps = [
+        "      - name: Fixture one\n        run: echo fixture\n",
+        "      - name: Fixture two\n        if: fixture-condition\n        run: echo fixture\n",
+        "      - name: Fixture three\n        id: receipt\n        if: fixture-approval\n        run: echo fixture\n",
+    ]
+
+    def expect_rejected(name, example):
+        try:
+            check(prefix + "".join(example), contract)
+        except ValueError as err:
+            if "required Marketplace publisher fatal-step policy" not in str(err):
+                raise
+        else:
+            raise AssertionError("unexpected synthetic publisher control accepted")
+        print(f"ok: {name}")
+
+    check(prefix + "".join(steps), contract)
     print("ok: canonical synthetic publisher steps")
-    check(prefix + "".join(steps) + "        # continue-on-error: not configured\n")
+    check(prefix + "".join(steps) + "        # continue-on-error: not configured\n", contract)
     print("ok: synthetic publisher comment is not a field")
     for index in range(len(steps)):
         for field in ("continue-on-error", '"continue-on-error"'):
             example = steps.copy()
             example[index] += f"        {field}: false\n"
-            try:
-                check(prefix + "".join(example))
-            except ValueError as err:
-                if "required Marketplace publisher fatal-step policy" not in str(err):
-                    raise
-            else:
-                raise AssertionError("unexpected field accepted by publisher step policy")
-            print(f"ok: synthetic publisher step {index + 1} rejects noncanonical field")
+            expect_rejected(f"synthetic publisher step {index + 1} rejects noncanonical field", example)
+    expect_rejected("synthetic publisher contract requires full inventory", steps[:2])
+    expect_rejected("synthetic publisher contract requires reviewed order", steps[::-1])
+    expect_rejected("synthetic publisher contract rejects duplicate steps", steps + steps[:1])
+    for index, (expected, alternative) in enumerate((
+            ("        run:", "        if: fixture-condition\n        run:"),
+            ("        if: fixture-condition\n", ""),
+            ("        if: fixture-approval", "        if: fixture-condition"),
+    )):
+        example = steps.copy()
+        example[index] = example[index].replace(expected, alternative, 1)
+        expect_rejected(f"synthetic publisher step {index + 1} enforces its guard class", example)
+    example = steps.copy()
+    example[1] = example[1].replace("if: fixture-condition", "if: unrelated-fixture")
+    expect_rejected("synthetic publisher contract rejects unreviewed guard", example)
+    example = steps.copy()
+    example[2] = example[2].replace("id: receipt", "id: other-receipt")
+    expect_rejected("synthetic publisher contract retains output identity", example)
 
 
 def main():

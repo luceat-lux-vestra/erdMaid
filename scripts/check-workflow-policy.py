@@ -341,13 +341,54 @@ def release_step_unconditional(step, *, has_id=False):
             and release_single_line_scalar(step, "shell", 8) == "bash")
 
 
-def check_marketplace_publisher_step_policy(publisher):
-    """Require canonical, fatal-on-failure steps throughout the publisher job.
+PUBLISH_REQUIRED = "${{ steps.state.outputs.publish == 'true' }}"
+PUBLISH_APPROVAL = (
+    "${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'"
+    " && inputs.use_v111_local_codeql }}"
+)
 
-    Keep the reviewed field vocabulary, not just the final receipt sequence.
-    Noncanonical mapping keys require review rather than being silently ignored.
-    """
-    allowed = {"id", "if", "env", "shell", "run", "uses", "with"}
+
+def publisher_step(name, condition=None, *, identity=None, action=None, shell=False, env=True):
+    """Describe the reviewed control fields of one named publisher step."""
+    fields = {"uses", "with"} if action else {"run"} | ({"env"} if env else set())
+    if condition is not None:
+        fields.add("if")
+    if identity is not None:
+        fields.add("id")
+    if shell:
+        fields.add("shell")
+    return (f"name: {name}", frozenset(fields), condition, identity, action)
+
+
+# Exact order, guard class, step kind and output binding for the reviewed
+# publisher. Changes to this control structure require an explicit review.
+# The specialized terminal/receipt checks below remain authoritative for
+# command semantics, and actionlint validates the entire workflow syntax.
+MARKETPLACE_PUBLISHER_STEPS = (
+    publisher_step("Fetch immutable release source", action="actions/checkout"),
+    publisher_step("Prove release identity and reviewed-main ancestry", identity="source", shell=True),
+    publisher_step("Resolve publication recovery state", identity="state", shell=True),
+    publisher_step("Setup Java", PUBLISH_REQUIRED, action="actions/setup-java"),
+    publisher_step("Setup Gradle", PUBLISH_REQUIRED, action="gradle/actions/setup-gradle"),
+    publisher_step("Build and verify exact Marketplace candidate", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Verify publication credentials", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Sign exact Marketplace artifact", PUBLISH_REQUIRED),
+    publisher_step("Verify signed Marketplace artifact", PUBLISH_REQUIRED),
+    publisher_step("Capture verified signed artifact", PUBLISH_REQUIRED, identity="signed", shell=True),
+    publisher_step("Attest verified signed artifact", PUBLISH_REQUIRED, action="actions/attest"),
+    publisher_step("Verify current v1.1.1 owner approval before publication", PUBLISH_APPROVAL),
+    publisher_step("Lock publication identity", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Re-verify current v1.1.1 owner approval immediately before publication", PUBLISH_APPROVAL),
+    publisher_step("Publish verified artifact to JetBrains Marketplace", PUBLISH_REQUIRED),
+    publisher_step("Recheck signed artifact identity", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Upload verified signed GitHub Release asset", PUBLISH_REQUIRED),
+    publisher_step("Mark publication complete", PUBLISH_REQUIRED, identity="publication-complete", shell=True),
+    publisher_step("Record verified publication disposition", identity="terminal", shell=True),
+)
+
+
+def check_publisher_step_contract(publisher, contract):
+    """Require the reviewed ordered control contract for every publisher step."""
     diagnostic = "required Marketplace publisher fatal-step policy missing"
     _, found, body = publisher.partition("\n    steps:\n")
     if not found:
@@ -359,17 +400,28 @@ def check_marketplace_publisher_step_policy(publisher):
         if indentation <= 6 and not re.fullmatch(r"      - name: .+", line):
             raise ValueError(diagnostic)
     steps = release_named_steps(body)
-    if not steps:
+    if not steps or len(steps) != len(contract):
         raise ValueError(diagnostic)
-    names = set()
-    for step in steps:
-        name = step.splitlines()[0]
-        fields = release_active_fields(step, 8)
-        if (not name.startswith("name: ") or name in names
-                or not fields <= allowed
-                or len(fields & {"run", "uses"}) != 1):
+    for step, (name, fields, condition, identity, action) in zip(steps, contract):
+        if (step.splitlines()[0] != name
+                or release_active_fields(step, 8) != fields
+                or release_single_line_scalar(step, "if", 8) != condition
+                or release_single_line_scalar(step, "id", 8) != identity):
             raise ValueError(diagnostic)
-        names.add(name)
+        if action is not None:
+            uses = release_single_line_scalar(step, "uses", 8) or ""
+            if not re.fullmatch(rf"{re.escape(action)}@[0-9a-f]{{40}}(?:[ \t]+#.*)?", uses):
+                raise ValueError(diagnostic)
+        elif "shell" in fields:
+            if (release_single_line_scalar(step, "shell", 8) != "bash"
+                    or not release_shell_lines(step)):
+                raise ValueError(diagnostic)
+        elif not release_single_line_scalar(step, "run", 8):
+            raise ValueError(diagnostic)
+
+
+def check_marketplace_publisher_step_policy(publisher):
+    check_publisher_step_contract(publisher, MARKETPLACE_PUBLISHER_STEPS)
 
 
 def check_marketplace_publication_receipt(publisher):
