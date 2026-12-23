@@ -3,6 +3,7 @@
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -277,6 +278,60 @@ def check_readme_packaging_scope():
     print("ok: validation scope git-merge fixtures")
 
 
+def check_publisher_step_policy_fixtures():
+    policy = runpy.run_path(CHECKER)
+    check = policy["check_publisher_step_contract"]
+    describe = policy["publisher_step"]
+    prefix = "  fixture:\n    steps:\n"
+    contract = (
+        describe("Fixture one", env=False),
+        describe("Fixture two", "fixture-condition", env=False),
+        describe("Fixture three", "fixture-approval", identity="receipt", env=False),
+    )
+    steps = [
+        "      - name: Fixture one\n        run: echo fixture\n",
+        "      - name: Fixture two\n        if: fixture-condition\n        run: echo fixture\n",
+        "      - name: Fixture three\n        id: receipt\n        if: fixture-approval\n        run: echo fixture\n",
+    ]
+
+    def expect_rejected(name, example):
+        try:
+            check(prefix + "".join(example), contract)
+        except ValueError as err:
+            if "required Marketplace publisher fatal-step policy" not in str(err):
+                raise
+        else:
+            raise AssertionError("unexpected synthetic publisher control accepted")
+        print(f"ok: {name}")
+
+    check(prefix + "".join(steps), contract)
+    print("ok: canonical synthetic publisher steps")
+    check(prefix + "".join(steps) + "        # continue-on-error: not configured\n", contract)
+    print("ok: synthetic publisher comment is not a field")
+    for index in range(len(steps)):
+        for field in ("continue-on-error", '"continue-on-error"'):
+            example = steps.copy()
+            example[index] += f"        {field}: false\n"
+            expect_rejected(f"synthetic publisher step {index + 1} rejects noncanonical field", example)
+    expect_rejected("synthetic publisher contract requires full inventory", steps[:2])
+    expect_rejected("synthetic publisher contract requires reviewed order", steps[::-1])
+    expect_rejected("synthetic publisher contract rejects duplicate steps", steps + steps[:1])
+    for index, (expected, alternative) in enumerate((
+            ("        run:", "        if: fixture-condition\n        run:"),
+            ("        if: fixture-condition\n", ""),
+            ("        if: fixture-approval", "        if: fixture-condition"),
+    )):
+        example = steps.copy()
+        example[index] = example[index].replace(expected, alternative, 1)
+        expect_rejected(f"synthetic publisher step {index + 1} enforces its guard class", example)
+    example = steps.copy()
+    example[1] = example[1].replace("if: fixture-condition", "if: unrelated-fixture")
+    expect_rejected("synthetic publisher contract rejects unreviewed guard", example)
+    example = steps.copy()
+    example[2] = example[2].replace("id: receipt", "id: other-receipt")
+    expect_rejected("synthetic publisher contract retains output identity", example)
+
+
 def main():
     check_readme_packaging_scope()
     check_gradle_seed_input_paths(ROOT)
@@ -285,6 +340,8 @@ def main():
     if baseline.returncode != 0:
         print(baseline.stdout + baseline.stderr, file=sys.stderr)
         return 1
+
+    check_publisher_step_policy_fixtures()
 
     expect_success(
         "ephemeral workflow with lifecycle metadata",
@@ -405,6 +462,402 @@ def main():
             os.path.join(root, ".github/workflows/release.yml"),
             "needs: [ codeql_preflight, qodana_preflight, java-lts ]",
             "needs: [ codeql_preflight, java-lts ]",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release loses explicit mandatory Qodana success guard",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ !cancelled() }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release publication condition omits mandatory Qodana success",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release Publisher may continue after mandatory failure",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}",
+            "    if: ${{ always() }}",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release accepts failed optional proof",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'false:skipped|true:success) ;;',
+            'false:skipped|true:success|true:failure) ;;',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release optional proof requires the reviewed selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in',
+            'case fixture in',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release terminal gate requires the reviewed disposition selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$DISPOSITION" in',
+            'case fixture in',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release Publisher disposition requires the reviewed selector",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'case "$PUBLISH_REQUIRED:$COMPLETE_OUTCOME" in',
+            'case fixture in',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate shell may not contain unreviewed commands",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          [ "$CODEQL_RESULT" = success ] &&\n',
+            '          : # fixture\n          [ "$CODEQL_RESULT" = success ] &&\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release Publisher requires the disposition rejection arm",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '            *) echo "::error::Publication did not reach a verified terminal state."; exit 1 ;;\n',
+            '',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_success(
+        "release canonical literal shell tolerates an empty line",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          case "$DISPOSITION" in\n',
+            '\n          case "$DISPOSITION" in\n',
+        ),
+    )
+    expect_failure(
+        "release terminal gate lacks Publisher result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "needs: [ codeql_v111_local_proof, codeql_preflight, qodana_preflight, java-lts, publish ]",
+            "needs: [ codeql_v111_local_proof, codeql_preflight, qodana_preflight, java-lts ]",
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate masks failures",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Require successful release prerequisites and verified publication\n',
+            '      - name: Require successful release prerequisites and verified publication\n        continue-on-error: true\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate skips mandatory failures",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Require successful release prerequisites and verified publication\n',
+            '      - name: Require successful release prerequisites and verified publication\n        if: success()\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate requires the complete mandatory success conjunction",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          [ "$CODEQL_RESULT" = success ] &&\n',
+            '          [ "$CODEQL_RESULT" = success ] ||\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate requires the mandatory failure handler",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              echo "::error::Required Marketplace release job did not succeed."\n              exit 1\n',
+            '              echo "::error::Required Marketplace release job did not succeed."\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate accepts no publication result",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'published|verified-existing) ;;',
+            'published|verified-existing|pending) ;;',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate grants credentials",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '    timeout-minutes: 5\n    permissions: {}\n',
+            '    timeout-minutes: 5\n    permissions: {}\n    environment: jetbrains-marketplace\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal result cannot be supplied by a comment and substituted value",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}',
+            '          # PUBLISH_RESULT: ${{ needs.publish.result }}\n          PUBLISH_RESULT: success',
+        ),
+        "required Marketplace active terminal gate binding",
+    )
+    expect_failure(
+        "release terminal disposition requires its active output binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          DISPOSITION: ${{ needs.publish.outputs.disposition }}',
+            '          # DISPOSITION: ${{ needs.publish.outputs.disposition }}\n          DISPOSITION: published',
+        ),
+        "required Marketplace active terminal gate binding",
+    )
+    expect_failure(
+        "release rejects duplicate terminal binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}',
+            '          PUBLISH_RESULT: ${{ needs.publish.result }}\n          PUBLISH_RESULT: ${{ needs.publish.result }}',
+        ),
+        "required Marketplace active binding",
+    )
+    expect_failure(
+        "release normal preflight requires active optional-proof state",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}',
+            '          # LOCAL_PROOF_RESULT: ${{ needs.codeql_v111_local_proof.result }}\n          LOCAL_PROOF_RESULT: skipped',
+        ),
+        "required Marketplace optional proof-state contract",
+    )
+    expect_failure(
+        "release Publisher disposition requires actual completion state",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}',
+            '          # COMPLETE_OUTCOME: ${{ steps.publication-complete.outcome }}\n          COMPLETE_OUTCOME: success',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Publisher job output requires actual terminal step output",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      disposition: ${{ steps.terminal.outputs.disposition }}',
+            '      # disposition: ${{ steps.terminal.outputs.disposition }}\n      disposition: published',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Qodana requires active candidate source binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}',
+            '      # candidate_sha: ${{ needs.codeql_preflight.outputs.candidate_sha }}\n      candidate_sha: invalid',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release Publisher requires active exact-source binding",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}',
+            '          # QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}\n          QODANA_SOURCE_SHA: invalid',
+        ),
+        "required Marketplace active release-source or disposition binding",
+    )
+    expect_failure(
+        "release rejects duplicate mandatory dependencies",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '    needs: [ codeql_preflight, java-lts ]',
+            '    needs: [ codeql_preflight, java-lts, java-lts ]',
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
+        "release Publisher terminal step may not mask failure",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Record verified publication disposition\n',
+            '      - name: Record verified publication disposition\n        continue-on-error: true\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release must actively upload its completion receipt",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt cannot be satisfied by an inactive command",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+            '          # gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt must derive published state from pending identity",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '.publication_state = "published"',
+            '.publication_state = "pending"',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity lock must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release verified artifact publication command must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            './gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"',
+            'echo "fixture"',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release verified signed asset upload must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"',
+            '        run: echo fixture',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt requires the exact signed artifact digest check",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '[ "$actual" = "$EXPECTED_SHA256" ]',
+            'echo fixture',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release publication scalar cannot have an unreviewed continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: ./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"\n',
+            '        run: ./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"\n          --info\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release signed upload scalar cannot have an unreviewed continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"\n',
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"\n          fixture\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity must contain the recovery digest",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              artifact_sha256: $sha,\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity must bind the reviewed source",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              commit: $commit,\n',
+            '              commit: $version,\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release workflow must not override canonical publication defaults",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'permissions:\n  contents: read\n',
+            'defaults:\n  run:\n    shell: bash\n\npermissions:\n  contents: read\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_failure(
+        "release publisher must not override canonical publication defaults",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    defaults:\n      run:\n        shell: bash\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_failure(
+        "release publisher rejects noncanonical defaults key",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    "defaults":\n      run:\n        shell: bash\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_success(
+        "release defaults mentioned only in comments do not change execution context",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    # defaults: not configured\n',
+        ),
+    )
+    expect_failure(
+        "release receipt sequence cannot contain unexpected intervening steps",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Publish verified artifact to JetBrains Marketplace\n',
+            '      - name: Fixture step\n        run: echo fixture\n\n'
+            '      - name: Publish verified artifact to JetBrains Marketplace\n',
+        ),
+        "required Marketplace publication receipt contract",
+    )
+    expect_failure(
+        "release mandatory publication condition cannot have a continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}\n",
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}\n"
+            "      fixture\n",
         ),
         "required Qodana release preflight",
     )

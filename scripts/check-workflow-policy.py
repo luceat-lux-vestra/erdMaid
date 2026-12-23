@@ -12,6 +12,16 @@ SHA = re.compile(r"@[0-9a-f]{40}(?:\s+#.*)?$")
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 EPHEMERAL_WORKFLOW = re.compile(r"^(?:research|temporary|tmp|experiment)-.*\.(?:yml|yaml)$", re.IGNORECASE)
 
+RELEASE_QODANA_IF = (
+    "${{ !cancelled() && needs.codeql_preflight.result == 'success'"
+    " && needs.java-lts.result == 'success' }}"
+)
+RELEASE_PUBLISH_IF = (
+    "${{ !cancelled() && needs.codeql_preflight.result == 'success'"
+    " && needs.qodana_preflight.result == 'success'"
+    " && needs.java-lts.result == 'success' }}"
+)
+
 
 def fail(message):
     print(f"WORKFLOW POLICY ERROR: {message}", file=sys.stderr)
@@ -216,6 +226,320 @@ def check_qodana_config_authority(root):
             raise ValueError(f"{name} duplicates Qodana linter authority")
 
 
+def release_named_steps(job):
+    """Return active named steps under the repository's canonical block layout."""
+    return re.split(r"(?m)^      - ", job)[1:]
+
+
+def release_named_step(job, name):
+    matches = [step for step in release_named_steps(job)
+               if step.splitlines() and step.splitlines()[0] == f"name: {name}"]
+    if len(matches) != 1:
+        raise ValueError("required Marketplace release step missing or duplicated")
+    return matches[0]
+
+
+def release_block_mapping(text, field, indentation):
+    """Accept only a simple active block mapping at the exact field indentation.
+
+    These release contracts deliberately use canonical scalar expressions. A
+    comment, duplicate key, flow mapping, tag, anchor, merge or malformed value
+    cannot satisfy the expected active assignment. Full YAML syntax is checked
+    independently by actionlint.
+    """
+    lines = text.splitlines()
+    header = re.compile(rf"^{' ' * indentation}{re.escape(field)}[ \t]*:[ \t]*(.*)$")
+    matches = [(i, header.fullmatch(line).group(1)) for i, line in enumerate(lines)
+               if header.fullmatch(line)]
+    if (len(matches) != 1 or matches[0][1]
+            or lines[matches[0][0]] != " " * indentation + field + ":"):
+        raise ValueError("required Marketplace release mapping missing or malformed")
+    result = {}
+    entry = re.compile(rf"^{' ' * (indentation + 2)}([A-Za-z0-9_-]+):[ \t]+([^ \t].*)$")
+    for line in lines[matches[0][0] + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) <= indentation:
+            break
+        match = entry.fullmatch(line)
+        if not match or match[1] in result:
+            raise ValueError("required Marketplace release mapping malformed or duplicated")
+        result[match[1]] = match[2]
+    if not result:
+        raise ValueError("required Marketplace release mapping empty")
+    return result
+
+
+def release_shell_lines(step):
+    """Read actual literal shell lines, not tokens elsewhere in a job."""
+    lines = step.splitlines()
+    headers = [i for i, line in enumerate(lines) if line == "        run: |"]
+    if len(headers) != 1:
+        raise ValueError("required Marketplace release shell missing or malformed")
+    result = []
+    for line in lines[headers[0] + 1:]:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" ")) <= 8:
+            break
+        result.append(line.strip())
+    return result
+
+
+def release_single_line_scalar(text, field, indentation):
+    """Read one canonical plain scalar; reject active continuation lines.
+
+    This is a narrow contract for reviewed one-line release fields, not a
+    general YAML parser. The repository's actionlint checks YAML semantics.
+    """
+    lines = text.splitlines()
+    pattern = re.compile(rf"^{' ' * indentation}{re.escape(field)}:[ \t]+([^ \t].*)$")
+    hits = [(index, pattern.fullmatch(line).group(1))
+            for index, line in enumerate(lines) if pattern.fullmatch(line)]
+    if len(hits) != 1:
+        return None
+    index, value = hits[0]
+    for line in lines[index + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) > indentation:
+            return None
+        break
+    return value
+
+
+def release_direct_needs(job):
+    """Parse the canonical scalar/inline list, rejecting duplicate dependencies."""
+    scalar = release_single_line_scalar(job, "needs", 4)
+    if scalar is None:
+        return set()
+    value = scalar.strip()
+    names = [part.strip() for part in value[1:-1].split(",")] if (
+        value.startswith("[") and value.endswith("]")) else [value]
+    if (not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names)
+            or len(names) != len(set(names))):
+        return set()
+    return set(names)
+
+
+def release_active_fields(text, indentation):
+    fields = []
+    for line in text.splitlines():
+        if (not line.strip() or line.lstrip().startswith("#")
+                or len(line) - len(line.lstrip(" ")) != indentation):
+            continue
+        match = re.fullmatch(rf"^{' ' * indentation}([A-Za-z0-9_-]+):.*$", line)
+        if not match or match[1] in fields:
+            return set()
+        fields.append(match[1])
+    return set(fields)
+
+
+def release_step_unconditional(step, *, has_id=False):
+    expected = {"env", "shell", "run"} | ({"id"} if has_id else set())
+    return (release_active_fields(step, 8) == expected
+            and release_single_line_scalar(step, "shell", 8) == "bash")
+
+
+PUBLISH_REQUIRED = "${{ steps.state.outputs.publish == 'true' }}"
+PUBLISH_APPROVAL = (
+    "${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'"
+    " && inputs.use_v111_local_codeql }}"
+)
+
+
+def publisher_step(name, condition=None, *, identity=None, action=None, shell=False, env=True):
+    """Describe the reviewed control fields of one named publisher step."""
+    fields = {"uses", "with"} if action else {"run"} | ({"env"} if env else set())
+    if condition is not None:
+        fields.add("if")
+    if identity is not None:
+        fields.add("id")
+    if shell:
+        fields.add("shell")
+    return (f"name: {name}", frozenset(fields), condition, identity, action)
+
+
+# Exact order, guard class, step kind and output binding for the reviewed
+# publisher. Changes to this control structure require an explicit review.
+# The specialized terminal/receipt checks below remain authoritative for
+# command semantics, and actionlint validates the entire workflow syntax.
+MARKETPLACE_PUBLISHER_STEPS = (
+    publisher_step("Fetch immutable release source", action="actions/checkout"),
+    publisher_step("Prove release identity and reviewed-main ancestry", identity="source", shell=True),
+    publisher_step("Resolve publication recovery state", identity="state", shell=True),
+    publisher_step("Setup Java", PUBLISH_REQUIRED, action="actions/setup-java"),
+    publisher_step("Setup Gradle", PUBLISH_REQUIRED, action="gradle/actions/setup-gradle"),
+    publisher_step("Build and verify exact Marketplace candidate", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Verify publication credentials", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Sign exact Marketplace artifact", PUBLISH_REQUIRED),
+    publisher_step("Verify signed Marketplace artifact", PUBLISH_REQUIRED),
+    publisher_step("Capture verified signed artifact", PUBLISH_REQUIRED, identity="signed", shell=True),
+    publisher_step("Attest verified signed artifact", PUBLISH_REQUIRED, action="actions/attest"),
+    publisher_step("Verify current v1.1.1 owner approval before publication", PUBLISH_APPROVAL),
+    publisher_step("Lock publication identity", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Re-verify current v1.1.1 owner approval immediately before publication", PUBLISH_APPROVAL),
+    publisher_step("Publish verified artifact to JetBrains Marketplace", PUBLISH_REQUIRED),
+    publisher_step("Recheck signed artifact identity", PUBLISH_REQUIRED, shell=True),
+    publisher_step("Upload verified signed GitHub Release asset", PUBLISH_REQUIRED),
+    publisher_step("Mark publication complete", PUBLISH_REQUIRED, identity="publication-complete", shell=True),
+    publisher_step("Record verified publication disposition", identity="terminal", shell=True),
+)
+
+
+def check_publisher_step_contract(publisher, contract):
+    """Require the reviewed ordered control contract for every publisher step."""
+    diagnostic = "required Marketplace publisher fatal-step policy missing"
+    _, found, body = publisher.partition("\n    steps:\n")
+    if not found:
+        raise ValueError(diagnostic)
+    for line in body.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indentation = len(line) - len(line.lstrip(" "))
+        if indentation <= 6 and not re.fullmatch(r"      - name: .+", line):
+            raise ValueError(diagnostic)
+    steps = release_named_steps(body)
+    if not steps or len(steps) != len(contract):
+        raise ValueError(diagnostic)
+    for step, (name, fields, condition, identity, action) in zip(steps, contract):
+        if (step.splitlines()[0] != name
+                or release_active_fields(step, 8) != fields
+                or release_single_line_scalar(step, "if", 8) != condition
+                or release_single_line_scalar(step, "id", 8) != identity):
+            raise ValueError(diagnostic)
+        if action is not None:
+            uses = release_single_line_scalar(step, "uses", 8) or ""
+            if not re.fullmatch(rf"{re.escape(action)}@[0-9a-f]{{40}}(?:[ \t]+#.*)?", uses):
+                raise ValueError(diagnostic)
+        elif "shell" in fields:
+            if (release_single_line_scalar(step, "shell", 8) != "bash"
+                    or not release_shell_lines(step)):
+                raise ValueError(diagnostic)
+        elif not release_single_line_scalar(step, "run", 8):
+            raise ValueError(diagnostic)
+
+
+def check_marketplace_publisher_step_policy(publisher):
+    check_publisher_step_contract(publisher, MARKETPLACE_PUBLISHER_STEPS)
+
+
+def check_marketplace_publication_receipt(publisher):
+    """The disposition must follow the reviewed publication and evidence writes.
+
+    Validate active named steps and commands rather than accepting a successful
+    but empty completion step. This is a static contract; hosted publication and
+    Marketplace readback are separate evidence.
+    """
+    try:
+        lock = release_named_step(publisher, "Lock publication identity")
+        approval = release_named_step(publisher, "Re-verify current v1.1.1 owner approval immediately before publication")
+        publish = release_named_step(publisher, "Publish verified artifact to JetBrains Marketplace")
+        recheck = release_named_step(publisher, "Recheck signed artifact identity")
+        asset = release_named_step(publisher, "Upload verified signed GitHub Release asset")
+        complete = release_named_step(publisher, "Mark publication complete")
+        disposition = release_named_step(publisher, "Record verified publication disposition")
+        lock_shell = release_shell_lines(lock)
+        recheck_shell = release_shell_lines(recheck)
+        complete_shell = release_shell_lines(complete)
+        lock_env = release_block_mapping(lock, "env", 8)
+        approval_env = release_block_mapping(approval, "env", 8)
+        publish_env = release_block_mapping(publish, "env", 8)
+        recheck_env = release_block_mapping(recheck, "env", 8)
+        asset_env = release_block_mapping(asset, "env", 8)
+        complete_env = release_block_mapping(complete, "env", 8)
+    except ValueError as error:
+        raise ValueError("required Marketplace publication receipt contract missing") from error
+    publication_condition = "${{ steps.state.outputs.publish == 'true' }}"
+    # A completion receipt is meaningful only when the actual publish and
+    # signed-asset upload are required in the same ordered publication branch.
+    steps = release_named_steps(publisher)
+    sequence = [lock, approval, publish, recheck, asset, complete, disposition]
+    # The reviewed receipt sequence is contiguous, including the existing
+    # exception-only approval recheck. Do not accept intervening steps.
+    if (steps[-len(sequence):] != sequence
+            or any(release_single_line_scalar(step, "if", 8) != publication_condition
+                   for step in (lock, publish, recheck, asset, complete))
+            or release_single_line_scalar(approval, "if", 8) != (
+                "${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'"
+                " && inputs.use_v111_local_codeql }}")
+            or any(re.search(r"(?m)^        continue-on-error:", step) for step in sequence)
+            or release_active_fields(lock, 8) != {"if", "env", "shell", "run"}
+            or release_active_fields(approval, 8) != {"if", "env", "run"}
+            or release_active_fields(publish, 8) != {"if", "env", "run"}
+            or release_active_fields(recheck, 8) != {"if", "env", "shell", "run"}
+            or release_active_fields(asset, 8) != {"if", "env", "run"}
+            or release_active_fields(complete, 8) != {"id", "if", "env", "shell", "run"}
+            or any(release_single_line_scalar(step, "shell", 8) != "bash"
+                   for step in (lock, recheck, complete))):
+        raise ValueError("required Marketplace publication receipt contract missing")
+    token = {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+    if (lock_env != {
+            **token,
+            "RELEASE_VERSION": "${{ steps.source.outputs.version }}",
+            "RELEASE_COMMIT": "${{ steps.source.outputs.commit }}",
+            "RELEASE_ARTIFACT": "${{ steps.signed.outputs.name }}",
+            "RELEASE_SHA256": "${{ steps.signed.outputs.sha256 }}",
+        }
+            or approval_env != {"GH_TOKEN": "${{ github.token }}"}
+            or publish_env != {
+                "RELEASE_VERSION": "${{ steps.source.outputs.version }}",
+                "PUBLISH_TOKEN": "${{ secrets.PUBLISH_TOKEN }}",
+                "CERTIFICATE_CHAIN": "${{ secrets.CERTIFICATE_CHAIN }}",
+                "PRIVATE_KEY": "${{ secrets.PRIVATE_KEY }}",
+                "PRIVATE_KEY_PASSWORD": "${{ secrets.PRIVATE_KEY_PASSWORD }}",
+            }
+            or recheck_env != {
+                "RELEASE_ARTIFACT": "${{ steps.signed.outputs.path }}",
+                "EXPECTED_SHA256": "${{ steps.signed.outputs.sha256 }}",
+            }
+            or asset_env != {**token, "RELEASE_ARTIFACT": "${{ steps.signed.outputs.path }}"}
+            or complete_env != token):
+        raise ValueError("required Marketplace publication receipt binding missing")
+    # The lock must construct the complete identity consumed by recovery,
+    # including the exact source and signed digest, before its upload. Compare
+    # reviewed active lines; horizontal formatting of the jq args is immaterial.
+    expected_lock_shell = [
+        "set -euo pipefail",
+        'jq -n --arg tag "$RELEASE_TAG" --arg version "$RELEASE_VERSION"'
+        ' --arg commit "$RELEASE_COMMIT" --arg artifact "$RELEASE_ARTIFACT"'
+        ' --arg sha "$RELEASE_SHA256" ' + "'{",
+        "schema: 1,",
+        'publication_state: "pending",',
+        "tag: $tag,",
+        "version: $version,",
+        "commit: $commit,",
+        "artifact: $artifact,",
+        "artifact_sha256: $sha,",
+        'marketplace_channel: "default",',
+        "author_signed: true",
+        "}' > " + '"$RUNNER_TEMP/erdmaid-release-identity.json"',
+        'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"',
+    ]
+    normalized_lock = [re.sub(r"[ \t]+", " ", line) for line in lock_shell]
+    if (normalized_lock != expected_lock_shell
+            or release_single_line_scalar(approval, "run", 8) != (
+                'python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval'
+                ' "$RUNNER_TEMP/v111-approval.json"')
+            or release_single_line_scalar(publish, "run", 8)
+                != './gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"'
+            or recheck_shell != [
+                "set -euo pipefail",
+                'actual="$(sha256sum "$RELEASE_ARTIFACT" | awk \'{print $1}\')"',
+                '[ "$actual" = "$EXPECTED_SHA256" ]',
+            ]
+            or release_single_line_scalar(asset, "run", 8)
+                != 'gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"'
+            or len(complete_shell) != 3 or complete_shell[0] != "set -euo pipefail"
+            or not re.fullmatch(
+                r'jq \'[.]publication_state = "published"\'[ \t]+'
+                r'"\$RUNNER_TEMP/erdmaid-release-identity[.]json"[ \t]+>[ \t]+'
+                r'"\$RUNNER_TEMP/erdmaid-release-published[.]json"',
+                complete_shell[1])
+            or complete_shell[2] != 'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"'):
+        raise ValueError("required Marketplace publication receipt command missing")
+
+
 def check_qodana_release_boundary(root):
     workflows = os.path.join(root, ".github", "workflows")
     def read(name):
@@ -245,15 +569,159 @@ def check_qodana_release_boundary(root):
         jobs = read_jobs(read(name))
         prerequisite = jobs.get("qodana_preflight", "")
         downstream = jobs.get(consumer, "")
+        if name == "release.yml":
+            # Only reviewed explicit conjunctions may replace implicit success().
+            # They reject every failed/skipped/cancelled mandatory prerequisite while
+            # allowing the intentionally skipped transitive local-proof job.
+            expected_qodana_if = (RELEASE_QODANA_IF,)
+            expected_publish_if = (RELEASE_PUBLISH_IF,)
+            qodana_dependencies_ok = release_direct_needs(prerequisite) == {"codeql_preflight", "java-lts"}
+            downstream_needs = release_direct_needs(downstream)
+        else:
+            expected_qodana_if = expected_publish_if = ()
+            qodana_dependencies_ok = True
+            downstream_needs = direct_needs(downstream)
+        def job_conditions(job_text):
+            return tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", job_text))
         if ("uses: $/.github/workflows/qodana-scan.yml" not in prerequisite
                 or "candidate_sha: " + source not in prerequisite
-                or re.search(r"(?m)^    (?:if|continue-on-error):", prerequisite)
-                or direct_needs(downstream) != required_needs
-                or re.search(r"(?m)^    (?:if|continue-on-error):", downstream)
+                or not qodana_dependencies_ok
+                or (name == "release.yml" and (
+                    release_single_line_scalar(prerequisite, "if", 4) != RELEASE_QODANA_IF
+                    or release_single_line_scalar(downstream, "if", 4) != RELEASE_PUBLISH_IF))
+                or job_conditions(prerequisite) != expected_qodana_if
+                or re.search(r"(?m)^    continue-on-error:", prerequisite)
+                or downstream_needs != required_needs
+                or job_conditions(downstream) != expected_publish_if
+                or re.search(r"(?m)^    continue-on-error:", downstream)
                 or "QODANA_SOURCE_SHA: ${{ needs.qodana_preflight.outputs.candidate_sha }}" not in downstream
                 or ('test "$tag_sha" = "$QODANA_SOURCE_SHA"' if name == "release.yml"
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
+    release_text = read("release.yml")
+    release = read_jobs(release_text)
+    preflight = release.get("codeql_preflight", "")
+    publisher = release.get("publish", "")
+    # The reviewed one-line publication commands use the runner's standard
+    # execution defaults. A new workflow/publisher defaults mapping, including
+    # a shell or working-directory override, requires review of that contract.
+    workflow_fields = release_active_fields(release_text, 0)
+    publisher_fields = release_active_fields(publisher, 4)
+    if (not workflow_fields or not publisher_fields
+            or "defaults" in workflow_fields or "defaults" in publisher_fields):
+        raise ValueError("required Marketplace publication inherited defaults contract missing")
+    gate = release.get("release_gate", "")
+    gate_header = gate.split("\n    steps:", 1)[0]
+    # Fail closed if the optional state contract or nonprivileged terminal gate
+    # vanishes. Bind each direct job's real result and the publisher's final output.
+    expected_gate_needs = {"codeql_v111_local_proof", "codeql_preflight",
+                           "qodana_preflight", "java-lts", "publish"}
+    optional_bindings = {
+        "LOCAL_PROOF_REQUESTED": "${{ github.event_name == 'workflow_dispatch' && inputs.use_v111_local_codeql }}",
+        "LOCAL_PROOF_RESULT": "${{ needs.codeql_v111_local_proof.result }}",
+    }
+    expected_gate_inputs = {
+        **optional_bindings,
+        "CODEQL_RESULT": "${{ needs.codeql_preflight.result }}",
+        "QODANA_RESULT": "${{ needs.qodana_preflight.result }}",
+        "JAVA_LTS_RESULT": "${{ needs.java-lts.result }}",
+        "PUBLISH_RESULT": "${{ needs.publish.result }}",
+        "DISPOSITION": "${{ needs.publish.outputs.disposition }}",
+    }
+    try:
+        optional_step = release_named_step(preflight, "Require expected optional CodeQL proof state")
+        terminal_gate_step = release_named_step(gate, "Require successful release prerequisites and verified publication")
+        terminal_publish_step = release_named_step(publisher, "Record verified publication disposition")
+        source_step = release_named_step(publisher, "Prove release identity and reviewed-main ancestry")
+        complete_step = release_named_step(publisher, "Mark publication complete")
+        optional_env = release_block_mapping(optional_step, "env", 8)
+        gate_env = release_block_mapping(terminal_gate_step, "env", 8)
+        publisher_env = release_block_mapping(terminal_publish_step, "env", 8)
+        source_env = release_block_mapping(source_step, "env", 8)
+        publisher_outputs = release_block_mapping(publisher, "outputs", 4)
+        preflight_outputs = release_block_mapping(preflight, "outputs", 4)
+        qodana_inputs = release_block_mapping(release.get("qodana_preflight", ""), "with", 4)
+        optional_shell = release_shell_lines(optional_step)
+        gate_shell = release_shell_lines(terminal_gate_step)
+        publish_shell = release_shell_lines(terminal_publish_step)
+    except ValueError as error:
+        raise ValueError("required Marketplace active binding or terminal release gate missing") from error
+
+    # These three small, reviewed shell bodies are canonical, ordered contracts.
+    # Keep the complete selectors, arms, failure paths and command boundaries;
+    # semantic alternatives require review alongside the behavioral fixtures.
+    optional_shell_contract = [
+        'set -euo pipefail',
+        'case "$LOCAL_PROOF_REQUESTED:$LOCAL_PROOF_RESULT" in',
+        'false:skipped|true:success) ;;',
+        '*) echo "::error::Unexpected optional CodeQL proof result."; exit 1 ;;',
+        'esac',
+    ]
+    gate_shell_contract = optional_shell_contract + [
+        '[ "$CODEQL_RESULT" = success ] &&',
+        '[ "$QODANA_RESULT" = success ] &&',
+        '[ "$JAVA_LTS_RESULT" = success ] &&',
+        '[ "$PUBLISH_RESULT" = success ] || {',
+        'echo "::error::Required Marketplace release job did not succeed."',
+        'exit 1',
+        '}',
+        'case "$DISPOSITION" in',
+        'published|verified-existing) ;;',
+        '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;',
+        'esac',
+    ]
+    publish_shell_contract = [
+        'set -euo pipefail',
+        'case "$PUBLISH_REQUIRED:$COMPLETE_OUTCOME" in',
+        'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;',
+        'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;',
+        '*) echo "::error::Publication did not reach a verified terminal state."; exit 1 ;;',
+        'esac',
+    ]
+    if (optional_env != optional_bindings or not release_step_unconditional(optional_step)
+            or release_named_steps(preflight)[0] != optional_step
+            or optional_shell != optional_shell_contract):
+        raise ValueError("required Marketplace optional proof-state contract missing")
+    if gate_env != expected_gate_inputs:
+        raise ValueError("required Marketplace active terminal gate binding missing")
+    if (publisher_env != {
+                "PUBLISH_REQUIRED": "${{ steps.state.outputs.publish }}",
+                "COMPLETE_OUTCOME": "${{ steps.publication-complete.outcome }}",
+            }
+            or publisher_outputs != {"disposition": "${{ steps.terminal.outputs.disposition }}"}
+            or preflight_outputs != {"candidate_sha": "${{ steps.candidate.outputs.sha }}"}
+            or qodana_inputs != {
+                "java_lts": "${{ needs.java-lts.outputs.major }}",
+                "candidate_sha": "${{ needs.codeql_preflight.outputs.candidate_sha }}",
+            }
+            or source_env.get("CODEQL_SOURCE_SHA") != "${{ needs.codeql_preflight.outputs.candidate_sha }}"
+            or source_env.get("QODANA_SOURCE_SHA") != "${{ needs.qodana_preflight.outputs.candidate_sha }}"):
+        raise ValueError("required Marketplace active release-source or disposition binding missing")
+    if (release_direct_needs(preflight) != {"codeql_v111_local_proof"}
+            or release_single_line_scalar(preflight, "if", 4) != "${{ !cancelled() }}"
+            or release_direct_needs(gate) != expected_gate_needs
+            or release_single_line_scalar(gate, "if", 4) != "${{ !cancelled() }}"
+            or release_active_fields(gate_header, 4) != {
+                "name", "needs", "if", "runs-on", "timeout-minutes", "permissions",
+            }
+            or release_single_line_scalar(gate_header, "permissions", 4) != "{}"
+            or re.search(r"(?m)^    environment:", gate_header)
+            or re.search(r"(?m)^\s*continue-on-error:", gate)
+            or not release_step_unconditional(terminal_gate_step)
+            or release_named_steps(gate) != [terminal_gate_step]
+            or "secrets." in gate or "github.token" in gate
+            or gate_shell != gate_shell_contract
+            or not release_step_unconditional(terminal_publish_step, has_id=True)
+            or release_named_steps(publisher)[-1] != terminal_publish_step
+            or release_single_line_scalar(terminal_publish_step, "id", 8) != "terminal"
+            or release_active_fields(complete_step, 8) != {"id", "if", "env", "shell", "run"}
+            or release_single_line_scalar(complete_step, "id", 8) != "publication-complete"
+            or release_single_line_scalar(complete_step, "if", 8) != "${{ steps.state.outputs.publish == 'true' }}"
+            or re.search(r"(?m)^        continue-on-error:", complete_step)
+            or publish_shell != publish_shell_contract):
+        raise ValueError("required Marketplace terminal release gate missing")
+    check_marketplace_publication_receipt(publisher)
+    check_marketplace_publisher_step_policy(publisher)
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     validate_match = re.search(
         r'(?m)^      - name: Validate Marketplace candidate version\n'
@@ -392,7 +860,9 @@ def check_dependency_lifecycle(root):
                         or (not pure and "java-lts" not in direct_needs(job))
                         or re.search(r"(?m)^    continue-on-error:", job)
                         or re.search(r"(?m)^        continue-on-error:", step)
-                        or re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
+                        or (re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
+                            and not (path == ".github/workflows/release.yml" and job_id == "publish"
+                                     and release_single_line_scalar(job, "if", 4) == RELEASE_PUBLISH_IF))
                         or re.search(r"(?m)^        if:.*\b(?:always|failure|cancelled)\s*\(", step)):
                     raise ValueError(f"{path}: Java lifecycle resolver/patch policy drift")
         if checked_java != text.count("actions/setup-java@"):

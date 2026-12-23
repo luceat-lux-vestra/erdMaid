@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import itertools
+import os
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -48,6 +53,7 @@ class MarketplaceReleaseTest(unittest.TestCase):
 
     def test_new_marketplace_publication_requires_codeql(self):
         prerequisite, publisher = self.workflow.split("\n  publish:\n", 1)
+        publisher, _ = publisher.split("\n  release_gate:\n", 1)
         self.assertIn("  codeql_preflight:", prerequisite)
         self.assertIn("  qodana_preflight:", prerequisite)
         self.assertIn("uses: $/.github/workflows/qodana-scan.yml", prerequisite)
@@ -78,6 +84,116 @@ class MarketplaceReleaseTest(unittest.TestCase):
                          "Lock publication identity", "Publish verified artifact to JetBrains Marketplace"):
             self.assertIn(required, publisher)
         self.assertNotIn("scripts/release_codeql_gate.py", publisher)
+
+    def job(self, name):
+        marker = f"\n  {name}:\n"
+        return re.split(r"\n  [A-Za-z0-9_-]+:\n", self.workflow.split(marker, 1)[1], maxsplit=1)[0]
+
+    def step_shell(self, job, name):
+        step = self.job(job).split(f"\n      - name: {name}\n", 1)[1]
+        step = step.split("\n      - name: ", 1)[0]
+        return textwrap.dedent(step.split("\n        run: |\n", 1)[1])
+
+    def run_fixture(self, shell, **env):
+        return subprocess.run(["bash", "-c", shell], env={"PATH": os.defpath, **env},
+                              text=True, capture_output=True, check=False)
+
+    def test_optional_proof_state_machine(self):
+        shell = self.step_shell("codeql_preflight", "Require expected optional CodeQL proof state")
+        states = ("success", "failure", "skipped", "cancelled", "", "unexpected")
+        for requested, result in itertools.product(("true", "false", ""), states):
+            with self.subTest(requested=requested, result=result):
+                fixture = self.run_fixture(shell, LOCAL_PROOF_REQUESTED=requested, LOCAL_PROOF_RESULT=result)
+                self.assertEqual(fixture.returncode == 0,
+                                 (requested, result) in {("true", "success"), ("false", "skipped")})
+
+    def evaluate_release_condition(self, condition, results, cancelled):
+        """Evaluate only the restricted conjunction used by this workflow.
+
+        This independently interprets the actual expression, not the expected
+        dependency list. It is not a GitHub runner emulator; syntax is checked
+        separately by actionlint.
+        """
+        expression = re.fullmatch(r"\$\{\{ (.+) \}\}", condition)
+        self.assertIsNotNone(expression)
+        def evaluate(term):
+            if term == "!cancelled()":
+                return not cancelled
+            match = re.fullmatch(r"needs[.]([A-Za-z0-9_-]+)[.]result == 'success'", term)
+            self.assertIsNotNone(match, f"unsupported release condition term: {term}")
+            return results.get(match[1]) == "success"
+        return all([evaluate(term) for term in expression[1].split(" && ")])
+
+    def test_mandatory_dependency_status_truth_table(self):
+        for job, mandatory in (
+            ("qodana_preflight", ("codeql_preflight", "java-lts")),
+            ("publish", ("codeql_preflight", "qodana_preflight", "java-lts")),
+        ):
+            condition, = re.findall(r"(?m)^    if: (.+)$", self.job(job))
+            names = (*mandatory, "codeql_v111_local_proof")
+            statuses = ("success", "failure", "cancelled", "skipped", "unexpected", "")
+            # Deliberately include the optional transitive ancestor among test
+            # inputs: its skipped state must not decide either downstream gate.
+            # The oracle is independently fixed by the mandatory contract.
+            for cancelled, *values in itertools.product((False, True), *([statuses] * len(names))):
+                with self.subTest(job=job, cancelled=cancelled, values=values):
+                    results = dict(zip(names, values))
+                    observed = self.evaluate_release_condition(condition, results, cancelled)
+                    expected = not cancelled and all(results[key] == "success" for key in mandatory)
+                    self.assertEqual(observed, expected)
+
+    def test_condition_evaluator_checks_actual_terms(self):
+        # Harmless fictional dependencies validate the restricted evaluator
+        # independently of the production workflow's fixed mandatory list.
+        sample = "${{ !cancelled() && needs.a.result == 'success' && needs.b.result == 'success' }}"
+        self.assertTrue(self.evaluate_release_condition(sample, {"a": "success", "b": "success"}, False))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success", "b": "skipped"}, False))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success", "b": "success"}, True))
+        self.assertFalse(self.evaluate_release_condition(sample, {"a": "success"}, False))
+        with self.assertRaises(AssertionError):
+            self.evaluate_release_condition("${{ unknown() }}", {}, False)
+
+    def test_publisher_reports_only_verified_terminal_disposition(self):
+        shell = self.step_shell("publish", "Record verified publication disposition")
+        cases = {("true", "success"): "published", ("false", "skipped"): "verified-existing"}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for required, outcome in itertools.product(("true", "false", ""), ("success", "skipped", "failure", "cancelled", "")):
+                with self.subTest(required=required, outcome=outcome):
+                    output.unlink(missing_ok=True)
+                    fixture = self.run_fixture(shell, PUBLISH_REQUIRED=required, COMPLETE_OUTCOME=outcome,
+                                               GITHUB_OUTPUT=str(output))
+                    expected = cases.get((required, outcome))
+                    self.assertEqual(fixture.returncode == 0, expected is not None)
+                    if expected:
+                        self.assertEqual(output.read_text(), f"disposition={expected}\n")
+                    else:
+                        self.assertFalse(output.exists())
+
+    def test_terminal_release_gate_rejects_unverified_job_or_publication(self):
+        gate = self.job("release_gate")
+        self.assertIn("    if: ${{ !cancelled() }}", gate)
+        self.assertIn("    permissions: {}", gate)
+        self.assertNotIn("secrets.", gate)
+        shell = self.step_shell("release_gate", "Require successful release prerequisites and verified publication")
+        base = dict(LOCAL_PROOF_REQUESTED="false", LOCAL_PROOF_RESULT="skipped",
+                    CODEQL_RESULT="success", QODANA_RESULT="success", JAVA_LTS_RESULT="success",
+                    PUBLISH_RESULT="success", DISPOSITION="published")
+        for mode in ("published", "verified-existing"):
+            self.assertEqual(self.run_fixture(shell, **{**base, "DISPOSITION": mode}).returncode, 0)
+        self.assertEqual(self.run_fixture(shell, **{**base, "LOCAL_PROOF_REQUESTED": "true",
+                                                   "LOCAL_PROOF_RESULT": "success"}).returncode, 0)
+        for key in ("CODEQL_RESULT", "QODANA_RESULT", "JAVA_LTS_RESULT", "PUBLISH_RESULT"):
+            for result in ("failure", "cancelled", "skipped", "", "unexpected"):
+                with self.subTest(key=key, result=result):
+                    self.assertNotEqual(self.run_fixture(shell, **{**base, key: result}).returncode, 0)
+        for requested, result in itertools.product(("true", "false", ""), ("success", "failure", "skipped", "cancelled", "", "unexpected")):
+            with self.subTest(requested=requested, result=result):
+                fixture = self.run_fixture(shell, **{**base, "LOCAL_PROOF_REQUESTED": requested, "LOCAL_PROOF_RESULT": result})
+                self.assertEqual(fixture.returncode == 0,
+                                 (requested, result) in {("true", "success"), ("false", "skipped")})
+        for disposition in ("", "pending", "skipped", "unexpected"):
+            self.assertNotEqual(self.run_fixture(shell, **{**base, "DISPOSITION": disposition}).returncode, 0)
 
     def test_exact_source_codeql_provenance_and_retention(self):
         codeql = CODEQL.read_text(encoding="utf-8")
