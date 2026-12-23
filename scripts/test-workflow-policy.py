@@ -750,6 +750,41 @@ def main():
         "required Marketplace publication receipt command",
     )
     expect_failure(
+        "release workflow must not override canonical publication defaults",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            'permissions:\n  contents: read\n',
+            'defaults:\n  run:\n    shell: bash\n\npermissions:\n  contents: read\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_failure(
+        "release publisher must not override canonical publication defaults",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    defaults:\n      run:\n        shell: bash\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_failure(
+        "release publisher rejects noncanonical defaults key",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    "defaults":\n      run:\n        shell: bash\n',
+        ),
+        "required Marketplace publication inherited defaults contract",
+    )
+    expect_success(
+        "release defaults mentioned only in comments do not change execution context",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '  publish:\n',
+            '  publish:\n    # defaults: not configured\n',
+        ),
+    )
+    expect_failure(
         "release receipt sequence cannot contain unexpected intervening steps",
         lambda root: replace(
             os.path.join(root, ".github/workflows/release.yml"),

@@ -515,9 +515,18 @@ def check_qodana_release_boundary(root):
                 or ('test "$tag_sha" = "$QODANA_SOURCE_SHA"' if name == "release.yml"
                     else '"$ACTUAL_SHA" != "$QODANA_SOURCE_SHA"') not in downstream):
             raise ValueError(f"{name}: required Qodana release preflight or source binding missing")
-    release = read_jobs(read("release.yml"))
+    release_text = read("release.yml")
+    release = read_jobs(release_text)
     preflight = release.get("codeql_preflight", "")
     publisher = release.get("publish", "")
+    # The reviewed one-line publication commands use the runner's standard
+    # execution defaults. A new workflow/publisher defaults mapping, including
+    # a shell or working-directory override, requires review of that contract.
+    workflow_fields = release_active_fields(release_text, 0)
+    publisher_fields = release_active_fields(publisher, 4)
+    if (not workflow_fields or not publisher_fields
+            or "defaults" in workflow_fields or "defaults" in publisher_fields):
+        raise ValueError("required Marketplace publication inherited defaults contract missing")
     gate = release.get("release_gate", "")
     gate_header = gate.split("\n    steps:", 1)[0]
     # Fail closed if the optional state contract or nonprivileged terminal gate
