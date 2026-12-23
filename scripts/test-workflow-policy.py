@@ -472,6 +472,24 @@ def main():
         "required Marketplace terminal release gate",
     )
     expect_failure(
+        "release terminal gate requires the complete mandatory success conjunction",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          [ "$CODEQL_RESULT" = success ] &&\n',
+            '          [ "$CODEQL_RESULT" = success ] ||\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
+        "release terminal gate requires the mandatory failure handler",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              echo "::error::Required Marketplace release job did not succeed."\n              exit 1\n',
+            '              echo "::error::Required Marketplace release job did not succeed."\n',
+        ),
+        "required Marketplace terminal release gate",
+    )
+    expect_failure(
         "release terminal gate accepts no publication result",
         lambda root: replace(
             os.path.join(root, ".github/workflows/release.yml"),
