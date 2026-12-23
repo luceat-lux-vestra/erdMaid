@@ -580,6 +580,69 @@ def main():
         "required Marketplace terminal release gate",
     )
     expect_failure(
+        "release must actively upload its completion receipt",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt cannot be satisfied by an inactive command",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+            '          # gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt must derive published state from pending identity",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '.publication_state = "published"',
+            '.publication_state = "pending"',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity lock must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release verified artifact publication command must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            './gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"',
+            'echo "fixture"',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release verified signed asset upload must remain present",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"',
+            '        run: echo fixture',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt requires the exact signed artifact digest check",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '[ "$actual" = "$EXPECTED_SHA256" ]',
+            'echo fixture',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
         "manual candidate bypasses Qodana dependency",
         lambda root: replace(
             os.path.join(root, ".github/workflows/marketplace-candidate.yml"),

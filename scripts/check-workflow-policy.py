@@ -319,6 +319,92 @@ def release_step_unconditional(step, *, has_id=False):
             and re.findall(r"(?m)^        shell:[ \t]*(.*)$", step) == ["bash"])
 
 
+def check_marketplace_publication_receipt(publisher):
+    """The disposition must follow the reviewed publication and evidence writes.
+
+    Validate active named steps and commands rather than accepting a successful
+    but empty completion step. This is a static contract; hosted publication and
+    Marketplace readback are separate evidence.
+    """
+    try:
+        lock = release_named_step(publisher, "Lock publication identity")
+        publish = release_named_step(publisher, "Publish verified artifact to JetBrains Marketplace")
+        recheck = release_named_step(publisher, "Recheck signed artifact identity")
+        asset = release_named_step(publisher, "Upload verified signed GitHub Release asset")
+        complete = release_named_step(publisher, "Mark publication complete")
+        disposition = release_named_step(publisher, "Record verified publication disposition")
+        lock_shell = release_shell_lines(lock)
+        recheck_shell = release_shell_lines(recheck)
+        complete_shell = release_shell_lines(complete)
+        lock_env = release_block_mapping(lock, "env", 8)
+        publish_env = release_block_mapping(publish, "env", 8)
+        recheck_env = release_block_mapping(recheck, "env", 8)
+        asset_env = release_block_mapping(asset, "env", 8)
+        complete_env = release_block_mapping(complete, "env", 8)
+    except ValueError as error:
+        raise ValueError("required Marketplace publication receipt contract missing") from error
+    publication_condition = "${{ steps.state.outputs.publish == 'true' }}"
+    # A completion receipt is meaningful only when the actual publish and
+    # signed-asset upload are required in the same ordered publication branch.
+    steps = release_named_steps(publisher)
+    sequence = [lock, publish, recheck, asset, complete, disposition]
+    if ([steps.index(step) for step in sequence] != sorted(steps.index(step) for step in sequence)
+            or steps[-4:] != [recheck, asset, complete, disposition]
+            or any(re.findall(r"(?m)^        if:[ \t]*(.*)$", step) != [publication_condition]
+                   for step in sequence[:-1])
+            or any(re.search(r"(?m)^        continue-on-error:", step) for step in sequence)
+            or release_active_fields(lock, 8) != {"if", "env", "shell", "run"}
+            or release_active_fields(publish, 8) != {"if", "env", "run"}
+            or release_active_fields(recheck, 8) != {"if", "env", "shell", "run"}
+            or release_active_fields(asset, 8) != {"if", "env", "run"}
+            or release_active_fields(complete, 8) != {"id", "if", "env", "shell", "run"}
+            or any(re.findall(r"(?m)^        shell:[ \t]*(.*)$", step) != ["bash"]
+                   for step in (lock, recheck, complete))):
+        raise ValueError("required Marketplace publication receipt contract missing")
+    token = {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+    if (lock_env != {
+            **token,
+            "RELEASE_VERSION": "${{ steps.source.outputs.version }}",
+            "RELEASE_COMMIT": "${{ steps.source.outputs.commit }}",
+            "RELEASE_ARTIFACT": "${{ steps.signed.outputs.name }}",
+            "RELEASE_SHA256": "${{ steps.signed.outputs.sha256 }}",
+        }
+            or publish_env != {
+                "RELEASE_VERSION": "${{ steps.source.outputs.version }}",
+                "PUBLISH_TOKEN": "${{ secrets.PUBLISH_TOKEN }}",
+                "CERTIFICATE_CHAIN": "${{ secrets.CERTIFICATE_CHAIN }}",
+                "PRIVATE_KEY": "${{ secrets.PRIVATE_KEY }}",
+                "PRIVATE_KEY_PASSWORD": "${{ secrets.PRIVATE_KEY_PASSWORD }}",
+            }
+            or recheck_env != {
+                "RELEASE_ARTIFACT": "${{ steps.signed.outputs.path }}",
+                "EXPECTED_SHA256": "${{ steps.signed.outputs.sha256 }}",
+            }
+            or asset_env != {**token, "RELEASE_ARTIFACT": "${{ steps.signed.outputs.path }}"}
+            or complete_env != token):
+        raise ValueError("required Marketplace publication receipt binding missing")
+    if (not lock_shell or lock_shell[0] != "set -euo pipefail"
+            or lock_shell[-1] != 'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"'
+            or 'publication_state: "pending",' not in lock_shell
+            or re.findall(r"(?m)^        run:[ \t]*(.*)$", publish)
+                != ['./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"']
+            or recheck_shell != [
+                "set -euo pipefail",
+                'actual="$(sha256sum "$RELEASE_ARTIFACT" | awk \'{print $1}\')"',
+                '[ "$actual" = "$EXPECTED_SHA256" ]',
+            ]
+            or re.findall(r"(?m)^        run:[ \t]*(.*)$", asset)
+                != ['gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"']
+            or len(complete_shell) != 3 or complete_shell[0] != "set -euo pipefail"
+            or not re.fullmatch(
+                r'jq \'[.]publication_state = "published"\'[ \t]+'
+                r'"\$RUNNER_TEMP/erdmaid-release-identity[.]json"[ \t]+>[ \t]+'
+                r'"\$RUNNER_TEMP/erdmaid-release-published[.]json"',
+                complete_shell[1])
+            or complete_shell[2] != 'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-published.json"'):
+        raise ValueError("required Marketplace publication receipt command missing")
+
+
 def check_qodana_release_boundary(root):
     workflows = os.path.join(root, ".github", "workflows")
     def read(name):
@@ -466,6 +552,7 @@ def check_qodana_release_boundary(root):
             or 'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;' not in publish_shell
             or 'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;' not in publish_shell):
         raise ValueError("required Marketplace terminal release gate missing")
+    check_marketplace_publication_receipt(publisher)
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     validate_match = re.search(
         r'(?m)^      - name: Validate Marketplace candidate version\n'
