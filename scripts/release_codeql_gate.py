@@ -28,6 +28,8 @@ TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 WORKFLOW = "codeql.yml"
 RUN_PREFIX = "CodeQL source "
 GUARD_JOB = "CodeQL schedule guard"
+JAVA_LTS_JOB = "java-lts / resolve"
+SKIPPED_ANALYSIS_JOB = "CodeQL (${{ matrix.language }})"
 WAIT_SECONDS = 80 * 60
 POLL_SECONDS = 15
 
@@ -101,9 +103,21 @@ def verify_jobs(payload: dict, sha: str, modern: bool, *, languages=LANGUAGES) -
     require(isinstance(jobs, list) and payload.get("total_count") == len(jobs),
             "incomplete CodeQL job listing")
     expected_names = {f"CodeQL ({language})" for language in languages}
+    # Current CodeQL resolves the maintenance JDK in a reusable workflow.
+    # Keep historic evidence valid, but recognize only this exact auxiliary
+    # job name on modern scans and require a successful terminal result.
     allowed_names = expected_names | {GUARD_JOB}
-    names = {j.get("name") for j in jobs if isinstance(j, dict)}
+    if modern:
+        allowed_names.add(JAVA_LTS_JOB)
+    require(all(isinstance(j, dict) for j in jobs), "malformed CodeQL workflow job")
+    names = {j.get("name") for j in jobs}
     require(names <= allowed_names, "unexpected CodeQL workflow job")
+    resolvers = [j for j in jobs if j.get("name") == JAVA_LTS_JOB]
+    require(len(resolvers) <= 1, "duplicate CodeQL Java LTS resolver job")
+    if resolvers:
+        require(resolvers[0].get("status") == "completed"
+                and resolvers[0].get("conclusion") == "success",
+                "CodeQL Java LTS resolver did not complete successfully")
     guards = [j for j in jobs if isinstance(j, dict) and j.get("name") == GUARD_JOB]
     require(len(guards) <= 1, "duplicate CodeQL schedule guard job")
     if guards:
@@ -254,19 +268,41 @@ def find_runs(repo: str, sha: str, workflow_id: int) -> list[dict]:
 
 def intentional_schedule_skip(repo: str, run: dict) -> bool:
     if (run.get("event") != "schedule"
+            or run.get("head_branch") != "main"
             or run.get("status") != "completed"
             or run.get("conclusion") != "success"
-            or not isinstance(run.get("id"), int)):
+            or type(run.get("run_attempt")) is not int
+            or run["run_attempt"] != 1
+            or type(run.get("id")) is not int
+            or run["id"] <= 0):
+        return False
+    event_sha = run.get("head_sha")
+    if (not isinstance(event_sha, str) or not SHA.fullmatch(event_sha)
+            or run.get("display_title") != RUN_PREFIX + event_sha):
         return False
     payload = gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")
     jobs = payload.get("jobs")
     require(isinstance(jobs, list) and payload.get("total_count") == len(jobs),
             "incomplete CodeQL schedule-guard job listing")
-    guards = [j for j in jobs if isinstance(j, dict) and j.get("name") == GUARD_JOB]
-    if len(guards) != 1 or guards[0].get("conclusion") != "success":
-        return False
-    others = [j for j in jobs if j is not guards[0]]
-    return all(isinstance(j, dict) and j.get("conclusion") == "skipped" for j in others)
+    # GitHub evaluates the analyze job's if before matrix expansion.
+    # Actual historical no-op runs report one literal, unexpanded skipped
+    # analysis job. The independent Java LTS resolver runs even on a no-op
+    # with the current workflow; older runs did not include it.
+    required = {GUARD_JOB: "success", SKIPPED_ANALYSIS_JOB: "skipped"}
+    allowed = {**required, JAVA_LTS_JOB: "success"}
+    seen = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            return False
+        name = job.get("name")
+        if (not isinstance(name, str) or name not in allowed or name in seen
+                or job.get("status") != "completed"
+                or job.get("conclusion") != allowed[name]):
+            return False
+        seen.add(name)
+    # Only the exact known guard+aggregate skip contract, optionally with
+    # one successful resolver, may be ignored. A no-op is never scan proof.
+    return required.keys() <= seen
 
 
 def select_run(repo: str, sha: str, workflow_id: int,
@@ -444,6 +480,7 @@ def self_test() -> None:
          "conclusion": "success", "head_sha": other, "steps": steps}
         for language in LANGUAGES]}
     verify_jobs(jobs, sha, True)
+    verify_jobs(jobs, sha, False)
     guarded_jobs = json.loads(json.dumps(jobs))
     guarded_jobs["jobs"].insert(0, {
         "name": GUARD_JOB, "status": "completed", "conclusion": "success",
@@ -451,18 +488,106 @@ def self_test() -> None:
     })
     guarded_jobs["total_count"] = 3
     verify_jobs(guarded_jobs, sha, True)
+    resolver_job = {"name": JAVA_LTS_JOB, "status": "completed",
+                    "conclusion": "success", "head_sha": other, "steps": []}
+    resolved_jobs = json.loads(json.dumps(guarded_jobs))
+    resolved_jobs["jobs"].insert(1, resolver_job)
+    resolved_jobs["total_count"] = 4
+    verify_jobs(resolved_jobs, sha, True)
     skipped_schedule = dict(modern, event="schedule", head_sha=sha)
-    skipped_jobs = {"total_count": 3, "jobs": [{
-        "name": GUARD_JOB, "status": "completed", "conclusion": "success"
-    }] + [{
-        "name": f"CodeQL ({language})", "status": "completed", "conclusion": "skipped"
-    } for language in LANGUAGES]}
+    # Historical hosted runs 40668651892 and 41821934795 report the
+    # literal unexpanded aggregate analysis job, not expanded matrices.
+    skipped_jobs = {"total_count": 2, "jobs": [
+        {"name": GUARD_JOB, "status": "completed", "conclusion": "success"},
+        {"name": SKIPPED_ANALYSIS_JOB, "status": "completed", "conclusion": "skipped"},
+    ]}
     with patch(__name__ + ".gh_json", return_value=skipped_jobs):
         assert intentional_schedule_skip("owner/repo", skipped_schedule)
-    not_skipped_jobs = json.loads(json.dumps(skipped_jobs))
-    not_skipped_jobs["jobs"][1]["conclusion"] = "success"
-    with patch(__name__ + ".gh_json", return_value=not_skipped_jobs):
-        assert not intentional_schedule_skip("owner/repo", skipped_schedule)
+    # The current pinned workflow keeps that job-level if and name, and
+    # runs the independent resolver. This fixture is a prospective coupling
+    # of those contracts, not a claim of a new observed hosted no-op run.
+    resolved_skip = json.loads(json.dumps(skipped_jobs))
+    resolved_skip["jobs"].insert(1, resolver_job)
+    resolved_skip["total_count"] += 1
+    with patch(__name__ + ".gh_json", return_value=resolved_skip):
+        assert intentional_schedule_skip("owner/repo", skipped_schedule)
+
+    def check_not_intentional(payload):
+        with patch(__name__ + ".gh_json", return_value=payload):
+            assert not intentional_schedule_skip("owner/repo", skipped_schedule)
+
+    for required_name in (GUARD_JOB, SKIPPED_ANALYSIS_JOB):
+        missing = json.loads(json.dumps(resolved_skip))
+        missing["jobs"] = [j for j in missing["jobs"] if j["name"] != required_name]
+        missing["total_count"] -= 1
+        check_not_intentional(missing)
+    for name in (GUARD_JOB, SKIPPED_ANALYSIS_JOB, JAVA_LTS_JOB):
+        duplicate = json.loads(json.dumps(resolved_skip))
+        duplicate["jobs"].append(next(j for j in duplicate["jobs"] if j["name"] == name))
+        duplicate["total_count"] += 1
+        check_not_intentional(duplicate)
+    for name, change in (
+        (GUARD_JOB, {"status": "in_progress"}),
+        (GUARD_JOB, {"conclusion": "failure"}),
+        (GUARD_JOB, {"conclusion": "skipped"}),
+        (SKIPPED_ANALYSIS_JOB, {"status": "queued"}),
+        (SKIPPED_ANALYSIS_JOB, {"conclusion": "success"}),
+        (SKIPPED_ANALYSIS_JOB, {"conclusion": "failure"}),
+        (SKIPPED_ANALYSIS_JOB, {"name": "CodeQL (unexpected)"}),
+        (SKIPPED_ANALYSIS_JOB, {"name": None}),
+        (JAVA_LTS_JOB, {"status": "in_progress", "conclusion": None}),
+        (JAVA_LTS_JOB, {"conclusion": "failure"}),
+        (JAVA_LTS_JOB, {"conclusion": "cancelled"}),
+        (JAVA_LTS_JOB, {"conclusion": "skipped"}),
+        (JAVA_LTS_JOB, {"name": "java-lts / unexpected"}),
+    ):
+        bad_skip = json.loads(json.dumps(resolved_skip))
+        next(j for j in bad_skip["jobs"] if j["name"] == name).update(change)
+        check_not_intentional(bad_skip)
+    for extra in (None, {"name": "unrecognized", "status": "completed", "conclusion": "skipped"}):
+        bad_skip = json.loads(json.dumps(resolved_skip))
+        bad_skip["jobs"].append(extra)
+        bad_skip["total_count"] += 1
+        check_not_intentional(bad_skip)
+    # Expanded jobs are normal full scan evidence, and no expanded-skipped
+    # shape is independently observed. Do not ignore either under the
+    # aggregate no-op recognizer.
+    check_not_intentional(resolved_jobs)
+    expanded_skip = json.loads(json.dumps(resolved_jobs))
+    for job in expanded_skip["jobs"]:
+        if job["name"] in {f"CodeQL ({language})" for language in LANGUAGES}:
+            job["conclusion"] = "skipped"
+    check_not_intentional(expanded_skip)
+    mixed_skip = json.loads(json.dumps(resolved_skip))
+    mixed_skip["jobs"].append({
+        "name": "CodeQL (actions)", "status": "completed", "conclusion": "success"})
+    mixed_skip["total_count"] += 1
+    check_not_intentional(mixed_skip)
+
+    incomplete_skip = dict(resolved_skip, total_count=resolved_skip["total_count"] + 1)
+    with patch(__name__ + ".gh_json", return_value=incomplete_skip):
+        try:
+            intentional_schedule_skip("owner/repo", skipped_schedule)
+        except ValueError as error:
+            assert "incomplete CodeQL schedule-guard job listing" in str(error)
+        else:
+            raise AssertionError("incomplete schedule guard job list accepted")
+    for change in (
+        {"run_attempt": 2}, {"run_attempt": 0}, {"run_attempt": None},
+        {"run_attempt": "1"}, {"run_attempt": True},
+        {"status": "in_progress"}, {"conclusion": "failure"},
+        {"event": "workflow_dispatch"}, {"head_branch": "feature"},
+        {"head_sha": "bad"}, {"head_sha": other},
+        {"display_title": "CodeQL"}, {"id": 0},
+    ):
+        with patch(__name__ + ".gh_json") as listing:
+            assert not intentional_schedule_skip("owner/repo", dict(skipped_schedule, **change))
+            listing.assert_not_called()
+    missing_attempt = dict(skipped_schedule)
+    del missing_attempt["run_attempt"]
+    with patch(__name__ + ".gh_json") as listing:
+        assert not intentional_schedule_skip("owner/repo", missing_attempt)
+        listing.assert_not_called()
     artifacts = {"total_count": 4, "artifacts": [
         {"name": f"codeql-{sha}-{lang}" if kind == "sarif" else
          f"codeql-source-{sha}-{lang}", "expired": False, "size_in_bytes": 100,
@@ -513,6 +638,25 @@ def self_test() -> None:
     bad_jobs = json.loads(json.dumps(jobs))
     bad_jobs["jobs"][0]["name"] = "CodeQL (other)"
     reject(lambda: verify_jobs(bad_jobs, sha, True), "unexpected CodeQL workflow job")
+    reject(lambda: verify_jobs(resolved_jobs, sha, False), "unexpected CodeQL workflow job")
+    reject(lambda: verify_jobs(resolved_skip, sha, True), "unexpected CodeQL workflow job")
+    for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
+                   {"conclusion": "skipped"}, {"status": "in_progress", "conclusion": None},
+                   {"conclusion": None}):
+        bad_resolver = json.loads(json.dumps(resolved_jobs))
+        bad_resolver["jobs"][1].update(change)
+        reject(lambda: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
+    duplicate_resolver = json.loads(json.dumps(resolved_jobs))
+    duplicate_resolver["jobs"].append(resolver_job)
+    duplicate_resolver["total_count"] += 1
+    reject(lambda: verify_jobs(duplicate_resolver, sha, True), "duplicate CodeQL Java LTS resolver")
+    unknown_job = json.loads(json.dumps(resolved_jobs))
+    unknown_job["jobs"][1]["name"] = "java-lts / unexpected"
+    reject(lambda: verify_jobs(unknown_job, sha, True), "unexpected CodeQL workflow job")
+    malformed_job = json.loads(json.dumps(resolved_jobs))
+    malformed_job["jobs"].append(None)
+    malformed_job["total_count"] += 1
+    reject(lambda: verify_jobs(malformed_job, sha, True), "malformed CodeQL workflow job")
     bad_guard = json.loads(json.dumps(guarded_jobs))
     bad_guard["jobs"][0]["conclusion"] = "failure"
     reject(lambda: verify_jobs(bad_guard, sha, True), "schedule guard")
@@ -585,6 +729,15 @@ def self_test() -> None:
     with patch(__name__ + ".find_runs", return_value=[
         modern, dict(modern, id=18, run_attempt=2)]):
         reject(lambda: select_run("owner/repo", sha, 2), "rerun")
+    with patch(__name__ + ".find_runs", return_value=[
+        modern, dict(skipped_schedule, id=18)]), \
+         patch(__name__ + ".gh_json", return_value=resolved_skip):
+        assert select_run("owner/repo", sha, 2)["id"] == 17
+    with patch(__name__ + ".find_runs", return_value=[
+        modern, dict(skipped_schedule, id=18, run_attempt=2)]), \
+         patch(__name__ + ".gh_json") as listing:
+        reject(lambda: select_run("owner/repo", sha, 2), "rerun")
+        listing.assert_not_called()
     with patch(__name__ + ".find_runs", return_value=[
         modern, dict(modern, id=18)]):
         assert select_run("owner/repo", sha, 2, {17})["id"] == 18
