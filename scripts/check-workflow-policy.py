@@ -286,12 +286,34 @@ def release_shell_lines(step):
     return result
 
 
+def release_single_line_scalar(text, field, indentation):
+    """Read one canonical plain scalar; reject active continuation lines.
+
+    This is a narrow contract for reviewed one-line release fields, not a
+    general YAML parser. The repository's actionlint checks YAML semantics.
+    """
+    lines = text.splitlines()
+    pattern = re.compile(rf"^{' ' * indentation}{re.escape(field)}:[ \t]+([^ \t].*)$")
+    hits = [(index, pattern.fullmatch(line).group(1))
+            for index, line in enumerate(lines) if pattern.fullmatch(line)]
+    if len(hits) != 1:
+        return None
+    index, value = hits[0]
+    for line in lines[index + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) > indentation:
+            return None
+        break
+    return value
+
+
 def release_direct_needs(job):
     """Parse the canonical scalar/inline list, rejecting duplicate dependencies."""
-    matches = re.findall(r"(?m)^    needs:[ \t]*(.*)$", job)
-    if len(matches) != 1:
+    scalar = release_single_line_scalar(job, "needs", 4)
+    if scalar is None:
         return set()
-    value = matches[0].strip()
+    value = scalar.strip()
     names = [part.strip() for part in value[1:-1].split(",")] if (
         value.startswith("[") and value.endswith("]")) else [value]
     if (not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names)
@@ -316,7 +338,7 @@ def release_active_fields(text, indentation):
 def release_step_unconditional(step, *, has_id=False):
     expected = {"env", "shell", "run"} | ({"id"} if has_id else set())
     return (release_active_fields(step, 8) == expected
-            and re.findall(r"(?m)^        shell:[ \t]*(.*)$", step) == ["bash"])
+            and release_single_line_scalar(step, "shell", 8) == "bash")
 
 
 def check_marketplace_publication_receipt(publisher):
@@ -328,6 +350,7 @@ def check_marketplace_publication_receipt(publisher):
     """
     try:
         lock = release_named_step(publisher, "Lock publication identity")
+        approval = release_named_step(publisher, "Re-verify current v1.1.1 owner approval immediately before publication")
         publish = release_named_step(publisher, "Publish verified artifact to JetBrains Marketplace")
         recheck = release_named_step(publisher, "Recheck signed artifact identity")
         asset = release_named_step(publisher, "Upload verified signed GitHub Release asset")
@@ -337,6 +360,7 @@ def check_marketplace_publication_receipt(publisher):
         recheck_shell = release_shell_lines(recheck)
         complete_shell = release_shell_lines(complete)
         lock_env = release_block_mapping(lock, "env", 8)
+        approval_env = release_block_mapping(approval, "env", 8)
         publish_env = release_block_mapping(publish, "env", 8)
         recheck_env = release_block_mapping(recheck, "env", 8)
         asset_env = release_block_mapping(asset, "env", 8)
@@ -347,18 +371,23 @@ def check_marketplace_publication_receipt(publisher):
     # A completion receipt is meaningful only when the actual publish and
     # signed-asset upload are required in the same ordered publication branch.
     steps = release_named_steps(publisher)
-    sequence = [lock, publish, recheck, asset, complete, disposition]
-    if ([steps.index(step) for step in sequence] != sorted(steps.index(step) for step in sequence)
-            or steps[-4:] != [recheck, asset, complete, disposition]
-            or any(re.findall(r"(?m)^        if:[ \t]*(.*)$", step) != [publication_condition]
-                   for step in sequence[:-1])
+    sequence = [lock, approval, publish, recheck, asset, complete, disposition]
+    # The reviewed receipt sequence is contiguous, including the existing
+    # exception-only approval recheck. Do not accept intervening steps.
+    if (steps[-len(sequence):] != sequence
+            or any(release_single_line_scalar(step, "if", 8) != publication_condition
+                   for step in (lock, publish, recheck, asset, complete))
+            or release_single_line_scalar(approval, "if", 8) != (
+                "${{ steps.state.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'"
+                " && inputs.use_v111_local_codeql }}")
             or any(re.search(r"(?m)^        continue-on-error:", step) for step in sequence)
             or release_active_fields(lock, 8) != {"if", "env", "shell", "run"}
+            or release_active_fields(approval, 8) != {"if", "env", "run"}
             or release_active_fields(publish, 8) != {"if", "env", "run"}
             or release_active_fields(recheck, 8) != {"if", "env", "shell", "run"}
             or release_active_fields(asset, 8) != {"if", "env", "run"}
             or release_active_fields(complete, 8) != {"id", "if", "env", "shell", "run"}
-            or any(re.findall(r"(?m)^        shell:[ \t]*(.*)$", step) != ["bash"]
+            or any(release_single_line_scalar(step, "shell", 8) != "bash"
                    for step in (lock, recheck, complete))):
         raise ValueError("required Marketplace publication receipt contract missing")
     token = {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
@@ -369,6 +398,7 @@ def check_marketplace_publication_receipt(publisher):
             "RELEASE_ARTIFACT": "${{ steps.signed.outputs.name }}",
             "RELEASE_SHA256": "${{ steps.signed.outputs.sha256 }}",
         }
+            or approval_env != {"GH_TOKEN": "${{ github.token }}"}
             or publish_env != {
                 "RELEASE_VERSION": "${{ steps.source.outputs.version }}",
                 "PUBLISH_TOKEN": "${{ secrets.PUBLISH_TOKEN }}",
@@ -383,18 +413,40 @@ def check_marketplace_publication_receipt(publisher):
             or asset_env != {**token, "RELEASE_ARTIFACT": "${{ steps.signed.outputs.path }}"}
             or complete_env != token):
         raise ValueError("required Marketplace publication receipt binding missing")
-    if (not lock_shell or lock_shell[0] != "set -euo pipefail"
-            or lock_shell[-1] != 'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"'
-            or 'publication_state: "pending",' not in lock_shell
-            or re.findall(r"(?m)^        run:[ \t]*(.*)$", publish)
-                != ['./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"']
+    # The lock must construct the complete identity consumed by recovery,
+    # including the exact source and signed digest, before its upload. Compare
+    # reviewed active lines; horizontal formatting of the jq args is immaterial.
+    expected_lock_shell = [
+        "set -euo pipefail",
+        'jq -n --arg tag "$RELEASE_TAG" --arg version "$RELEASE_VERSION"'
+        ' --arg commit "$RELEASE_COMMIT" --arg artifact "$RELEASE_ARTIFACT"'
+        ' --arg sha "$RELEASE_SHA256" ' + "'{",
+        "schema: 1,",
+        'publication_state: "pending",',
+        "tag: $tag,",
+        "version: $version,",
+        "commit: $commit,",
+        "artifact: $artifact,",
+        "artifact_sha256: $sha,",
+        'marketplace_channel: "default",',
+        "author_signed: true",
+        "}' > " + '"$RUNNER_TEMP/erdmaid-release-identity.json"',
+        'gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/erdmaid-release-identity.json"',
+    ]
+    normalized_lock = [re.sub(r"[ \t]+", " ", line) for line in lock_shell]
+    if (normalized_lock != expected_lock_shell
+            or release_single_line_scalar(approval, "run", 8) != (
+                'python3 "$RUNNER_TEMP/release_codeql_erdmaid_111.py" check-publication-approval'
+                ' "$RUNNER_TEMP/v111-approval.json"')
+            or release_single_line_scalar(publish, "run", 8)
+                != './gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"'
             or recheck_shell != [
                 "set -euo pipefail",
                 'actual="$(sha256sum "$RELEASE_ARTIFACT" | awk \'{print $1}\')"',
                 '[ "$actual" = "$EXPECTED_SHA256" ]',
             ]
-            or re.findall(r"(?m)^        run:[ \t]*(.*)$", asset)
-                != ['gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"']
+            or release_single_line_scalar(asset, "run", 8)
+                != 'gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"'
             or len(complete_shell) != 3 or complete_shell[0] != "set -euo pipefail"
             or not re.fullmatch(
                 r'jq \'[.]publication_state = "published"\'[ \t]+'
@@ -451,6 +503,9 @@ def check_qodana_release_boundary(root):
         if ("uses: $/.github/workflows/qodana-scan.yml" not in prerequisite
                 or "candidate_sha: " + source not in prerequisite
                 or not qodana_dependencies_ok
+                or (name == "release.yml" and (
+                    release_single_line_scalar(prerequisite, "if", 4) != RELEASE_QODANA_IF
+                    or release_single_line_scalar(downstream, "if", 4) != RELEASE_PUBLISH_IF))
                 or job_conditions(prerequisite) != expected_qodana_if
                 or re.search(r"(?m)^    continue-on-error:", prerequisite)
                 or downstream_needs != required_needs
@@ -526,13 +581,13 @@ def check_qodana_release_boundary(root):
             or source_env.get("QODANA_SOURCE_SHA") != "${{ needs.qodana_preflight.outputs.candidate_sha }}"):
         raise ValueError("required Marketplace active release-source or disposition binding missing")
     if (release_direct_needs(preflight) != {"codeql_v111_local_proof"}
-            or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", preflight)) != ("${{ !cancelled() }}",)
+            or release_single_line_scalar(preflight, "if", 4) != "${{ !cancelled() }}"
             or release_direct_needs(gate) != expected_gate_needs
-            or tuple(re.findall(r"(?m)^    if:[ \t]*(.*)$", gate)) != ("${{ !cancelled() }}",)
+            or release_single_line_scalar(gate, "if", 4) != "${{ !cancelled() }}"
             or release_active_fields(gate_header, 4) != {
                 "name", "needs", "if", "runs-on", "timeout-minutes", "permissions",
             }
-            or tuple(re.findall(r"(?m)^    permissions: (.+)$", gate_header)) != ("{}",)
+            or release_single_line_scalar(gate_header, "permissions", 4) != "{}"
             or re.search(r"(?m)^    environment:", gate_header)
             or re.search(r"(?m)^\s*continue-on-error:", gate)
             or not release_step_unconditional(terminal_gate_step)
@@ -544,10 +599,10 @@ def check_qodana_release_boundary(root):
             or '*) echo "::error::Marketplace release lacks verified publication disposition."; exit 1 ;;' not in gate_shell
             or not release_step_unconditional(terminal_publish_step, has_id=True)
             or release_named_steps(publisher)[-1] != terminal_publish_step
-            or re.findall(r"(?m)^        id:[ \t]*(.*)$", terminal_publish_step) != ["terminal"]
+            or release_single_line_scalar(terminal_publish_step, "id", 8) != "terminal"
             or release_active_fields(complete_step, 8) != {"id", "if", "env", "shell", "run"}
-            or re.findall(r"(?m)^        id:[ \t]*(.*)$", complete_step) != ["publication-complete"]
-            or re.findall(r"(?m)^        if:[ \t]*(.*)$", complete_step) != ["${{ steps.state.outputs.publish == 'true' }}"]
+            or release_single_line_scalar(complete_step, "id", 8) != "publication-complete"
+            or release_single_line_scalar(complete_step, "if", 8) != "${{ steps.state.outputs.publish == 'true' }}"
             or re.search(r"(?m)^        continue-on-error:", complete_step)
             or 'true:success) echo "disposition=published" >> "$GITHUB_OUTPUT" ;;' not in publish_shell
             or 'false:skipped) echo "disposition=verified-existing" >> "$GITHUB_OUTPUT" ;;' not in publish_shell):
@@ -693,7 +748,7 @@ def check_dependency_lifecycle(root):
                         or re.search(r"(?m)^        continue-on-error:", step)
                         or (re.search(r"(?m)^    if:.*\b(?:always|failure|cancelled)\s*\(", job)
                             and not (path == ".github/workflows/release.yml" and job_id == "publish"
-                                     and re.findall(r"(?m)^    if:[ \t]*(.*)$", job) == [RELEASE_PUBLISH_IF]))
+                                     and release_single_line_scalar(job, "if", 4) == RELEASE_PUBLISH_IF))
                         or re.search(r"(?m)^        if:.*\b(?:always|failure|cancelled)\s*\(", step)):
                     raise ValueError(f"{path}: Java lifecycle resolver/patch policy drift")
         if checked_java != text.count("actions/setup-java@"):

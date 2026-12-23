@@ -643,6 +643,62 @@ def main():
         "required Marketplace publication receipt command",
     )
     expect_failure(
+        "release publication scalar cannot have an unreviewed continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: ./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"\n',
+            '        run: ./gradlew publishPlugin -x signPlugin -PbuildVersion="$RELEASE_VERSION"\n          --info\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release signed upload scalar cannot have an unreviewed continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"\n',
+            '        run: gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT"\n          fixture\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity must contain the recovery digest",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              artifact_sha256: $sha,\n',
+            '',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release pending identity must bind the reviewed source",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '              commit: $commit,\n',
+            '              commit: $version,\n',
+        ),
+        "required Marketplace publication receipt command",
+    )
+    expect_failure(
+        "release receipt sequence cannot contain unexpected intervening steps",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            '      - name: Publish verified artifact to JetBrains Marketplace\n',
+            '      - name: Fixture step\n        run: echo fixture\n\n'
+            '      - name: Publish verified artifact to JetBrains Marketplace\n',
+        ),
+        "required Marketplace publication receipt contract",
+    )
+    expect_failure(
+        "release mandatory publication condition cannot have a continuation",
+        lambda root: replace(
+            os.path.join(root, ".github/workflows/release.yml"),
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}\n",
+            "    if: ${{ !cancelled() && needs.codeql_preflight.result == 'success' && needs.qodana_preflight.result == 'success' && needs.java-lts.result == 'success' }}\n"
+            "      fixture\n",
+        ),
+        "required Qodana release preflight",
+    )
+    expect_failure(
         "manual candidate bypasses Qodana dependency",
         lambda root: replace(
             os.path.join(root, ".github/workflows/marketplace-candidate.yml"),
