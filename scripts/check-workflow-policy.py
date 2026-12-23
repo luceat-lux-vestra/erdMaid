@@ -341,6 +341,37 @@ def release_step_unconditional(step, *, has_id=False):
             and release_single_line_scalar(step, "shell", 8) == "bash")
 
 
+def check_marketplace_publisher_step_policy(publisher):
+    """Require canonical, fatal-on-failure steps throughout the publisher job.
+
+    Keep the reviewed field vocabulary, not just the final receipt sequence.
+    Noncanonical mapping keys require review rather than being silently ignored.
+    """
+    allowed = {"id", "if", "env", "shell", "run", "uses", "with"}
+    diagnostic = "required Marketplace publisher fatal-step policy missing"
+    _, found, body = publisher.partition("\n    steps:\n")
+    if not found:
+        raise ValueError(diagnostic)
+    for line in body.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indentation = len(line) - len(line.lstrip(" "))
+        if indentation <= 6 and not re.fullmatch(r"      - name: .+", line):
+            raise ValueError(diagnostic)
+    steps = release_named_steps(body)
+    if not steps:
+        raise ValueError(diagnostic)
+    names = set()
+    for step in steps:
+        name = step.splitlines()[0]
+        fields = release_active_fields(step, 8)
+        if (not name.startswith("name: ") or name in names
+                or not fields <= allowed
+                or len(fields & {"run", "uses"}) != 1):
+            raise ValueError(diagnostic)
+        names.add(name)
+
+
 def check_marketplace_publication_receipt(publisher):
     """The disposition must follow the reviewed publication and evidence writes.
 
@@ -638,6 +669,7 @@ def check_qodana_release_boundary(root):
             or publish_shell != publish_shell_contract):
         raise ValueError("required Marketplace terminal release gate missing")
     check_marketplace_publication_receipt(publisher)
+    check_marketplace_publisher_step_policy(publisher)
     candidate = read_jobs(read("marketplace-candidate.yml")).get("qodana_preflight", "")
     validate_match = re.search(
         r'(?m)^      - name: Validate Marketplace candidate version\n'

@@ -3,6 +3,7 @@
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -277,6 +278,29 @@ def check_readme_packaging_scope():
     print("ok: validation scope git-merge fixtures")
 
 
+def check_publisher_step_policy_fixtures():
+    check = runpy.run_path(CHECKER)["check_marketplace_publisher_step_policy"]
+    prefix = "  fixture:\n    steps:\n"
+    steps = ["      - name: Fixture one\n        run: echo fixture\n",
+             "      - name: Fixture two\n        run: echo fixture\n"]
+    check(prefix + "".join(steps))
+    print("ok: canonical synthetic publisher steps")
+    check(prefix + "".join(steps) + "        # continue-on-error: not configured\n")
+    print("ok: synthetic publisher comment is not a field")
+    for index in range(len(steps)):
+        for field in ("continue-on-error", '"continue-on-error"'):
+            example = steps.copy()
+            example[index] += f"        {field}: false\n"
+            try:
+                check(prefix + "".join(example))
+            except ValueError as err:
+                if "required Marketplace publisher fatal-step policy" not in str(err):
+                    raise
+            else:
+                raise AssertionError("unexpected field accepted by publisher step policy")
+            print(f"ok: synthetic publisher step {index + 1} rejects noncanonical field")
+
+
 def main():
     check_readme_packaging_scope()
     check_gradle_seed_input_paths(ROOT)
@@ -285,6 +309,8 @@ def main():
     if baseline.returncode != 0:
         print(baseline.stdout + baseline.stderr, file=sys.stderr)
         return 1
+
+    check_publisher_step_policy_fixtures()
 
     expect_success(
         "ephemeral workflow with lifecycle metadata",
