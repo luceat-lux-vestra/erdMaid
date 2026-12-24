@@ -8,6 +8,10 @@
 
 erdMaid exports database-table metadata from the IntelliJ Database tool window as Mermaid `erDiagram` text.
 
+![Mermaid source beside the rendered four-table commerce ERD in DataGrip](docs/media/erdmaid-1.1.2/erdmaid-source-and-preview.png)
+
+*Actual erdMaid v1.1.2 output in a DataGrip Markdown editor and its rendered Mermaid preview. The demonstration uses a synthetic four-table H2 commerce schema with three foreign-key relationships.*
+
 ## What it does
 
 - Exports the schema-level `Tables` node or individual physical tables selected beneath it.
@@ -76,6 +80,10 @@ Notes:
 3. Select the node itself or one or more physical tables.
 4. Right-click and choose `Export as Mermaid ERD (erdMaid)`.
 5. Paste the generated Mermaid text where needed.
+
+![Five observed DataGrip UI states: table selection, erdMaid export action, clipboard confirmation, pasted Mermaid source and preview](docs/media/erdmaid-1.1.2/erdmaid-demo.gif)
+
+*Step-by-step animation assembled from authentic UI captures of the released v1.1.2 plugin in DataGrip 2026.3.2 (`DB-263.9005.88`). This demonstration invokes the export via Find Action, then pastes the result into Markdown. It is not a continuous real-time screen recording or a broader compatibility claim.*
 
 A single export may span multiple schemas/catalogs only within one datasource/origin. Cross-datasource selections, views, and mixed table/non-table selections are unsupported and do not mutate the clipboard.
 
