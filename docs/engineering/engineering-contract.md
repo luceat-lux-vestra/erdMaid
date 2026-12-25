@@ -4,8 +4,7 @@ This document owns the current architecture, implementation and review
 obligations for erdMaid, a JetBrains Database Tools table-to-Mermaid exporter.
 [Product fidelity](../product-fidelity-contract.md) and
 [baseline scenarios](../product-baseline-scenarios.yaml) own user-visible
-semantics. [Portable execution](agent-execution-policy.md) and
-[recovery](agent-recovery.md) own agent procedures. Internal design is subject
+semantics. [Agent instructions](../../AGENTS.md) identify the shared policy reference and the repository-local authorities. Internal design is subject
 to authorized replacement when a better design meets the required contract.
 
 ## 1. Current architecture
@@ -283,7 +282,7 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 - The live ruleset requires one `Merge Gate`. It follows the EG #52 2-tier model: ordinary PRs with a valid non-docs diff run the fast route requiring `Validation scope`, `Build`, `Test` (full `./gradlew --no-daemon check` + Mermaid grammar evidence), `Workflow Static Analysis`, `Dependency submission PR validation`, and `Dependency Review`, while `Verify plugin`, `Host API Evidence`, and `Starter E2E` are expected to be skipped; full qualification (adding `Verify plugin`, `Host API Evidence`, and `Starter E2E`) runs on protected `main` pushes, manual `workflow_dispatch`, ready PRs labeled `run-full-e2e`, and fail-closed whenever scope checkout/diff fails or is incomplete.
 - Documentation-only CI uses a narrow syntactic fast path only when every changed file is `CONTRIBUTING.md`, `AGENTS.md`, or a Markdown file under `docs/**` (and `run-full-e2e` is not requested). README.md supplies the plugin description and requires `Build` and `Test`. This is not semantic classification: reviewers remain responsible for behavioral/contract claims. On the documentation-only fast path, `Build`, `Test`, `Verify plugin`, `Host API Evidence`, and `Starter E2E` runtime work is skipped, while `Workflow Static Analysis`, `Dependency submission PR validation`, and `Dependency Review` still run and `Merge Gate` remains required. Draft PRs defer `Verify plugin`, `Host API Evidence`, and `Starter E2E`. Defects caught only by full qualification may surface post-merge on `main`, which by policy disqualifies that `main` revision from release until fixed; `Marketplace Candidate` enforces `check`, IDEA/DataGrip verification, and full Qodana, while `Marketplace Release` additionally enforces `codeql_preflight` (and `Host API Evidence` / `Starter E2E` remain verified by `Build` on `main`).
 - Routine PR Qodana is retired. The shared nonpublishing `qodana-scan.yml` is the Kotlin/JVM static-analysis authority for scheduled/manual exact-protected-main scans, Marketplace Candidate and Marketplace Release. It runs Qodana JVM Community with `qodana.recommended` in full-scan mode, requires valid SARIF 2.1.0 and zero High/Critical findings, and retains original SARIF and source provenance. Both Marketplace workflows require successful same-run Qodana evidence bound to their exact source SHA before producing a candidate or signing/publishing. Qodana does not replace Plugin Verifier, Host API Evidence, Starter E2E, Build, or Test. Defects may be discovered after merge; weekly/manual scans and mandatory release preflight bound this exposure, not arbitrary out-of-band publication.
-- CI green is necessary but not sufficient. Native required checks and loose mergeability rules govern ordinary merge readiness. Review substantive changes and material interactions; no mandatory composition certificate, cross-run replay, history rewrite or full-review repeat. Optimize PR feedback and total runner work using native caches, concurrency and simpler validation.
+- CI green is necessary but not sufficient. Native required checks and loose mergeability rules govern ordinary merge readiness. Review substantive changes and material interactions; follow the adopted shared policy for final-review admission and freshness, without indiscriminate repeat reviews for intermediate pushes or an unaffected same-HEAD base change. No mandatory composition certificate, cross-run replay or history rewrite. Optimize PR feedback and total runner work using native caches, concurrency and simpler validation.
 - Third-party actions remain pinned to full commit SHAs.
 - Validation workflows remain read-only and fail closed. The canonical `Build` PR DAG owns Host API / Starter applicability; the local Git change range includes both sides of renames; unknown scope enables applicable extended checks. `PR Metadata` remains a separate `pull_request_target` trust boundary.
 - PR-time trusted-workflow compatibility validation is a non-privileged path inside the existing Workflow Static Analysis job. It retains the synthetic CodeQL artifact round trip and also executes the production-pinned CodeQL `init` / `analyze` runtime against the representative Actions language with `upload: never`. The validator rejects unsupported CodeQL YAML edits and incomplete or drifting PR file listings, the job has no `security-events: write`, and neither local SARIF nor PR artifacts are release/security evidence. The protected-main CodeQL schedule/manual scan and release evidence gate retain their separate authority.
@@ -315,11 +314,12 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 
 ## 11. Proof-obligation merge gate
 
-Review substantive changes and unresolved defects. Small follow-ups may use incremental or targeted review; no blanket review invalidation solely on SHA movement.
+Review substantive changes and unresolved defects. Small advisory follow-ups may use incremental or targeted review; this does not replace required final-gate freshness under the adopted shared policy. No blanket invalidation of unaffected advisory evidence solely on SHA movement.
 Material `UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE` blocks merge; retain
 the actual evidence status rather than reporting an unexecuted or unverified
-check as FAIL. The portable policy and recovery contract own execution and
-STOP procedures; the obligations below remain mandatory as applicable.
+check as FAIL. [Agent instructions](../../AGENTS.md) identify the shared execution
+and recovery reference; the obligations below remain mandatory as applicable.
+Independently verify applicable host/runtime, packaged-dependency, and product-fidelity evidence; one passing check does not stand in for another.
 
 Before squash merge, actively check:
 
