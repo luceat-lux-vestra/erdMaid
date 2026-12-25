@@ -314,7 +314,7 @@ retained beyond the invocation unless a separately reviewed owner and benefit ar
 
 ## 11. Proof-obligation merge gate
 
-Review substantive changes and unresolved defects. Small advisory follow-ups may use incremental or targeted review; this does not replace required final-gate freshness under the adopted shared policy. No blanket invalidation of unaffected advisory evidence solely on SHA movement.
+Review substantive changes and unresolved defects. Small advisory follow-ups may use incremental or targeted review; this does not replace required final-gate freshness for the authorized maintainer under the adopted shared policy. The merge decision must use the exact current PR candidate and applicable native, product and final-review evidence; a later push that changes reviewed content cannot rely on the old result. No blanket invalidation of unaffected advisory evidence solely on SHA movement. Public contributors and review-only tools supply evidence under the local contract; they do not decide the owner-authorized final gate.
 Material `UNKNOWN / UNVERIFIED / INSUFFICIENT EVIDENCE` blocks merge; retain
 the actual evidence status rather than reporting an unexecuted or unverified
 check as FAIL. [Agent instructions](../../AGENTS.md) identify the shared execution

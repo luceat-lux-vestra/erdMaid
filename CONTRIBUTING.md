@@ -5,12 +5,12 @@ erdMaid is currently solo-maintained, but changes still follow the same proof ob
 ## Before changing code
 
 1. Start from a freshly read `main` SHA and keep the change tied to one owning issue/Track.
-2. Read `AGENTS.md` and its mandatory local policy/engineering authorities.
+2. Read `AGENTS.md` and its repository-local product, security and engineering authorities. Public contributions follow these local rules; owner-governed execution and merge decisions follow the shared reference through the authorized maintainer runtime.
 3. Do not widen product, IDE/DataGrip, metadata-fidelity, or distribution claims without evidence.
 
 ## Pull requests
 
-Keep one independently reviewable purpose. Record the base SHA, scope/non-goals, automated/manual evidence, and known gaps. CI green is necessary but insufficient: review substantive changes and unresolved defects for correctness, failure/recovery, compatibility, lifecycle, security, and scope. Incremental review is appropriate for small changes.
+Keep one independently reviewable purpose. Record the base SHA, scope/non-goals, automated/manual evidence, and known gaps. CI green is necessary but insufficient: review substantive changes and unresolved defects for correctness, failure/recovery, compatibility, lifecycle, security, and scope. Incremental advisory review is appropriate for small changes; it does not substitute for the maintainer’s required final gate.
 
 Merges are squash-only. Merge-time PR HEAD and fresh `main` are re-read before merge, and merged `main` plus live repository controls are verified afterward when the change affects governance.
 
