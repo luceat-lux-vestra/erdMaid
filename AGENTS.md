@@ -6,6 +6,8 @@ The common policy authority is EG-AI-001. For owner-authorized agent work govern
 
 This is a stable policy reference, not a copy of the shared policy. Public contributors prepare contributions using [CONTRIBUTING.md](CONTRIBUTING.md) and the local product, engineering, security and CI obligations below. Review-only tools assess those same target contracts. Neither is the owner-authorized execution runtime or gains authority to manage its checkpoints, mutate managed branches, decide the final merge gate, tag or publish. No private access is required or granted to contribute or review; the authorized maintainer runtime must load the shared policy for those governed actions.
 
+Local adoption lineage: prior policy adoption is recorded in erdMaid issues [#285](https://github.com/luceat-lux-vestra/erdMaid/issues/285), [#269](https://github.com/luceat-lux-vestra/erdMaid/issues/269) and [#259](https://github.com/luceat-lux-vestra/erdMaid/issues/259); the shared-reference transition is owned by [#304](https://github.com/luceat-lux-vestra/erdMaid/issues/304). These historical records do not select the runtime policy revision.
+
 ## Repository-local authorities
 
 Read and apply these erdMaid-specific contracts before changing the project:
