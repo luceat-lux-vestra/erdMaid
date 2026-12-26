@@ -61,6 +61,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          IN_REPO_HEAD: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           MERGE_SHA: ${{ github.sha }}
           CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
@@ -76,8 +78,8 @@ jobs:
 
           if [ "${EVENT_NAME:-pull_request}" != "pull_request" ]; then
             echo "Non-PR event (${EVENT_NAME:-unknown}) runs full qualification."
-          elif [ "${REQUEST_FULL:-false}" = "true" ]; then
-            echo "run-full-e2e label requested full qualification (Plugin Verifier, Host API Evidence, and Starter E2E)."
+          elif [[ "${REQUEST_FULL:-false}" == true || ( "${IN_REPO_HEAD:-false}" == true && "${HEAD_REF:-}" == ci/full-e2e/?* ) ]]; then
+            echo "Full qualification requested by the run-full-e2e label or same-repository ci/full-e2e/ branch (Plugin Verifier, Host API Evidence, and Starter E2E)."
           elif [ "$CHECKOUT_OUTCOME" = success ] &&
              [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
              [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ]; then

@@ -164,6 +164,8 @@ def run_scope_step_on_repo(
     event_name="pull_request",
     request_full="false",
     checkout_outcome="success",
+    head_ref="ci/ordinary",
+    in_repo_head="true",
 ):
     bash_bin = shutil.which("bash")
     if not bash_bin:
@@ -182,6 +184,8 @@ def run_scope_step_on_repo(
             "CHECKOUT_OUTCOME": checkout_outcome,
             "IS_DRAFT": is_draft,
             "REQUEST_FULL": request_full,
+            "HEAD_REF": head_ref,
+            "IN_REPO_HEAD": in_repo_head,
             "RUNNER_TEMP": tmp,
             "GITHUB_OUTPUT": str(out_path),
         })
@@ -260,6 +264,34 @@ def check_readme_packaging_scope():
          {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
         ("run-full-e2e-label", None, write_file("docs/README.md", "updated\n"), {"request_full": "true"},
          {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("full-branch-product", None, write_file("src/Example.kt", "class Example\n"), {"head_ref": "ci/full-e2e/host-proof"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("full-branch-docs", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof/docs"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("full-branch-and-label", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "request_full": "true"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("draft-full-branch", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "is_draft": "true"},
+         {"docs_only": "false", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("nearby-prefix-ordinary-docs", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e-extra/host-proof"},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("case-different-prefix-ordinary-docs", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/FULL-E2E/host-proof"},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("bare-prefix-not-a-full-branch", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e"},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("empty-suffix-not-a-full-branch", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/"},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("full-branch-literal-ref-data", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/quote'&literal"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("missing-head-ref-ordinary-docs", None, write_file("docs/README.md", "updated\n"), {"head_ref": ""},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("fork-full-looking-branch-ordinary-docs", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "in_repo_head": "false"},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("fork-full-looking-branch-labeled", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "in_repo_head": "false", "request_full": "true"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
+        ("missing-source-repo-no-namespace-opt-in", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "in_repo_head": ""},
+         {"docs_only": "true", "full_qualification": "false", "extended_required": "false", "host_api_evidence": "false", "starter_e2e": "false"}),
+        ("fork-checkout-failure-still-full", None, write_file("docs/README.md", "updated\n"), {"head_ref": "ci/full-e2e/host-proof", "in_repo_head": "false", "checkout_outcome": "failure"},
+         {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
         ("push-main-full", None, write_file("docs/README.md", "updated\n"), {"event_name": "push"},
          {"docs_only": "false", "full_qualification": "true", "extended_required": "true", "host_api_evidence": "true", "starter_e2e": "true"}),
         ("checkout-failure-fail-closed", None, write_file("docs/README.md", "updated\n"), {"checkout_outcome": "failure"},
@@ -275,7 +307,7 @@ def check_readme_packaging_scope():
         actual = create_fixture(main_setup, pr_setup, **kwargs)
         if actual != expected:
             raise AssertionError(f"unexpected scope outputs for {name}: {actual!r} != {expected!r}")
-    print("ok: validation scope git-merge fixtures")
+    print(f"ok: validation scope git-merge fixtures ({len(expected_cases)} cases)")
 
 
 def check_publisher_step_policy_fixtures():
@@ -429,6 +461,43 @@ def check_idea_host_receipt_fixtures():
     print(f"ok: IDEA Merge Gate actual shell {len(gate_cases)} cases")
 
 
+def check_full_qualification_intent_mutations():
+    build = ".github/workflows/build.yml"
+    def mutate(name, old, new):
+        expect_failure(name, lambda root: replace(os.path.join(root, build), old, new),
+                       "full qualification intent binding differs")
+
+    mutate("full branch intent must use PR head ref",
+           "HEAD_REF: ${{ github.event.pull_request.head.ref }}",
+           "HEAD_REF: ${{ github.event.pull_request.base.ref }}")
+    mutate("full branch intent removed",
+           ' || ( "${IN_REPO_HEAD:-false}" == true && "${HEAD_REF:-}" == ci/full-e2e/?* )', "")
+    mutate("full branch intent cannot weaken label selection",
+           ' || ( "${IN_REPO_HEAD:-false}" == true',
+           ' && ( "${IN_REPO_HEAD:-false}" == true')
+    mutate("full branch intent cannot authorize forks",
+           '"${IN_REPO_HEAD:-false}" == true && ', "")
+    mutate("full branch intent same-repository binding must use head repo",
+           "github.event.pull_request.head.repo.full_name == github.repository",
+           "github.event.pull_request.base.repo.full_name == github.repository")
+    mutate("full branch intent requires exact namespace",
+           '== ci/full-e2e/?*', '== ci/full-e2e*')
+    mutate("full branch intent may not interpolate ref into shell source",
+           '"${HEAD_REF:-}" == ci/full-e2e/?*',
+           '"${{ github.event.pull_request.head.ref }}" == ci/full-e2e/?*')
+    mutate("full branch intent must retain existing label",
+           "contains(github.event.pull_request.labels.*.name, 'run-full-e2e')",
+           "contains(github.event.pull_request.labels.*.name, 'other')")
+    mutate("full branch intent must retain draft policy",
+           '[ "${IS_DRAFT:-false}" = true ]', '[ "${IS_DRAFT:-false}" = false ]')
+    expect_failure(
+        "metadata must not schedule a second full label event",
+        lambda root: replace(os.path.join(root, ".github", "labeler.yml"),
+                             "area:docs:", "run-full-e2e:"),
+        "full qualification intent must not be applied by metadata automation",
+    )
+
+
 def check_idea_host_policy_mutations():
     """Reject actual workflow edits that could duplicate or weaken the full-route proof."""
     build = ".github/workflows/build.yml"
@@ -510,6 +579,7 @@ def main():
 
     check_publisher_step_policy_fixtures()
     check_idea_host_receipt_fixtures()
+    check_full_qualification_intent_mutations()
     check_idea_host_policy_mutations()
 
     expect_success(

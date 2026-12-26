@@ -764,6 +764,42 @@ def check_native_gradle_validation(root):
             raise ValueError(f"{name} masks Gradle validation failure")
 
 
+def check_full_qualification_intent(root):
+    """Bind the pre-open full branch intent to data, never shell interpolation."""
+    with open(os.path.join(root, ".github/workflows/build.yml"), encoding="utf-8") as handle:
+        jobs = read_jobs(handle.read())
+    step = release_named_step(jobs.get("scope", ""), "Select validation scope")
+    binding = {
+        "EVENT_NAME": "${{ github.event_name }}",
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "HEAD_REF": "${{ github.event.pull_request.head.ref }}",
+        "IN_REPO_HEAD": "${{ github.event.pull_request.head.repo.full_name == github.repository }}",
+        "MERGE_SHA": "${{ github.sha }}",
+        "CHECKOUT_OUTCOME": "${{ steps.scope-checkout.outcome }}",
+        "IS_DRAFT": "${{ github.event.pull_request.draft }}",
+        "REQUEST_FULL": "${{ contains(github.event.pull_request.labels.*.name, 'run-full-e2e') }}",
+    }
+    lines = release_shell_lines(step)
+    selector = 'elif [[ "${REQUEST_FULL:-false}" == true || ( "${IN_REPO_HEAD:-false}" == true && "${HEAD_REF:-}" == ci/full-e2e/?* ) ]]; then'
+    draft = 'if [ "${EVENT_NAME:-pull_request}" = "pull_request" ] && [ "${IS_DRAFT:-false}" = true ]; then'
+    if (release_active_fields(step, 8) != {"id", "env", "shell", "run"}
+            or release_single_line_scalar(step, "id", 8) != "scope"
+            or release_single_line_scalar(step, "shell", 8) != "bash"
+            or release_block_mapping(step, "env", 8) != binding
+            or lines.count(selector) != 1
+            or lines.count(draft) != 1
+            or lines.index(selector) >= lines.index(draft)
+            or any("${{" in line for line in lines)):
+        raise ValueError("full qualification intent binding differs")
+    # Predeclared full branches must not cause the metadata workflow to create
+    # another full-label event. The existing path labels remain independent.
+    for path in (".github/labeler.yml", ".github/workflows/pr-metadata.yml"):
+        with open(os.path.join(root, path), encoding="utf-8") as handle:
+            if any("run-full-e2e" in line for line in handle if not line.lstrip().startswith("#")):
+                raise ValueError("full qualification intent must not be applied by metadata automation")
+
+
 def check_idea_host_colocation(root):
     """Bind the full-route IDEA receipt to the sole native Test invocation."""
     with open(os.path.join(root, ".github/workflows/build.yml"), encoding="utf-8") as handle:
@@ -1096,6 +1132,7 @@ def main():
         check_qodana_config_authority(args.root)
         check_qodana_release_boundary(args.root)
         check_native_gradle_validation(args.root)
+        check_full_qualification_intent(args.root)
         check_idea_host_colocation(args.root)
         check_dependency_lifecycle(args.root)
     except (OSError, json.JSONDecodeError, ValueError) as error:
