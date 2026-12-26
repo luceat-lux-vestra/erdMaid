@@ -332,6 +332,173 @@ def check_publisher_step_policy_fixtures():
     expect_rejected("synthetic publisher contract retains output identity", example)
 
 
+def check_idea_host_receipt_fixtures():
+    """Exercise the actual workflow receipt and gate scripts, without Gradle or an IDE."""
+    checker = runpy.run_path(CHECKER)
+    workflow = Path(ROOT, ".github/workflows/build.yml").read_text(encoding="utf-8")
+    jobs = checker["read_jobs"](workflow)
+
+    def shell(job, name):
+        step = checker["release_named_step"](jobs[job], name)
+        return "\n".join(checker["release_shell_lines"](step)) + "\n"
+
+    receipt = shell("test", "Confirm IDEA host API evidence")
+    outcomes = {
+        "CONTROLS_OUTCOME": "success", "CLEANUP_OUTCOME": "success",
+        "TEST_OUTCOME": "success", "INVENTORY_OUTCOME": "success",
+        "UPLOAD_OUTCOME": "success", "ARTIFACT_ID": "123",
+    }
+    files = ("idea-home.txt", "target-evidence.txt", "api-inventory.json")
+    receipt_cases = [("successful proof and upload", {}, None, True)]
+    for key in outcomes:
+        receipt_cases.append((f"missing {key}", {key: ""}, None, False))
+    receipt_cases.extend([
+        ("failed Test", {"TEST_OUTCOME": "failure"}, None, False),
+        ("skipped inventory", {"INVENTORY_OUTCOME": "skipped"}, None, False),
+        ("cancelled upload", {"UPLOAD_OUTCOME": "cancelled"}, None, False),
+        ("invalid artifact id", {"ARTIFACT_ID": "0"}, None, False),
+        ("malformed artifact id", {"ARTIFACT_ID": "1/2"}, None, False),
+    ])
+    receipt_cases.extend((f"missing {file}", {}, file, False) for file in files)
+
+    for name, changes, missing, valid in receipt_cases:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence = root / "build/reports/hostApiEvidence/idea"
+            evidence.mkdir(parents=True)
+            for file in files:
+                if file != missing:
+                    (evidence / file).write_text("synthetic fixture\n", encoding="utf-8")
+            output = root / "github-output"
+            output.write_text("", encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", receipt], cwd=root, capture_output=True, text=True,
+                env={**os.environ, **outcomes, **changes, "GITHUB_OUTPUT": str(output)},
+                check=False,
+            )
+            expected_output = "verified=true\n" if valid else ""
+            if (result.returncode == 0) != valid or output.read_text() != expected_output:
+                raise AssertionError(f"IDEA receipt {name}: {result.returncode} {result.stderr}")
+    print(f"ok: IDEA receipt actual shell {len(receipt_cases)} cases")
+
+    gate = shell("mergeGate", "Require every merge-gate component to succeed")
+    full = {
+        "EVENT_NAME": "push", "SCOPE_RESULT": "success", "DOCS_ONLY": "false",
+        "FULL_QUALIFICATION": "true", "EXTENDED_REQUIRED": "true", "BUILD_RESULT": "success",
+        "TEST_RESULT": "success", "VERIFY_RESULT": "success",
+        "WORKFLOW_STATIC_ANALYSIS_RESULT": "success",
+        "DEPENDENCY_SUBMISSION_VALIDATION_RESULT": "skipped", "DEPENDENCY_REVIEW_RESULT": "skipped",
+        "HOST_API_REQUIRED": "true", "HOST_API_RESULT": "success", "IDEA_HOST_VERIFIED": "true",
+        "STARTER_E2E_REQUIRED": "true", "STARTER_E2E_RESULT": "success",
+    }
+    pr = {
+        "EVENT_NAME": "pull_request",
+        "DEPENDENCY_SUBMISSION_VALIDATION_RESULT": "success", "DEPENDENCY_REVIEW_RESULT": "success",
+    }
+    fast = {
+        **pr, "FULL_QUALIFICATION": "false", "EXTENDED_REQUIRED": "false",
+        "HOST_API_REQUIRED": "false", "STARTER_E2E_REQUIRED": "false",
+        "VERIFY_RESULT": "skipped", "HOST_API_RESULT": "skipped", "STARTER_E2E_RESULT": "skipped",
+        "IDEA_HOST_VERIFIED": "",
+    }
+    gate_cases = [
+        ("full push", {}, True),
+        ("full manual", {"EVENT_NAME": "workflow_dispatch"}, True),
+        ("full PR label or fail-closed diff fallback", pr, True),
+        ("fast or draft PR", fast, True),
+        ("docs-only or draft docs PR", {**fast, "DOCS_ONLY": "true"}, True),
+        ("missing applicable IDEA receipt", {"IDEA_HOST_VERIFIED": ""}, False),
+        ("invalid applicable IDEA receipt", {"IDEA_HOST_VERIFIED": "false"}, False),
+        ("failed Test despite receipt", {"TEST_RESULT": "failure"}, False),
+        ("skipped DataGrip despite IDEA receipt", {"HOST_API_RESULT": "skipped"}, False),
+        ("failed Starter despite receipt", {"STARTER_E2E_RESULT": "failure"}, False),
+        ("full route contradictory docs scope", {"DOCS_ONLY": "true"}, False),
+        ("unknown host applicability", {"HOST_API_REQUIRED": ""}, False),
+        ("unexpected IDEA receipt on fast route", {**fast, "IDEA_HOST_VERIFIED": "true"}, False),
+        ("unexpected nonempty IDEA receipt on docs route", {**fast, "DOCS_ONLY": "true", "IDEA_HOST_VERIFIED": "false"}, False),
+        ("unexpected DataGrip result on fast route", {**fast, "HOST_API_RESULT": "success"}, False),
+        ("host scope diverges from full", {"HOST_API_REQUIRED": "false", "IDEA_HOST_VERIFIED": ""}, False),
+    ]
+    for name, changes, valid in gate_cases:
+        result = subprocess.run(
+            ["bash", "-c", gate], env={**os.environ, **full, **changes},
+            capture_output=True, text=True, check=False,
+        )
+        if (result.returncode == 0) != valid:
+            raise AssertionError(f"IDEA gate {name}: {result.returncode} {result.stdout} {result.stderr}")
+    print(f"ok: IDEA Merge Gate actual shell {len(gate_cases)} cases")
+
+
+def check_idea_host_policy_mutations():
+    """Reject actual workflow edits that could duplicate or weaken the full-route proof."""
+    build = ".github/workflows/build.yml"
+    host = ".github/workflows/host-api-evidence.yml"
+    full = "${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}"
+    fast = "${{ needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.host_api_evidence == 'false' }}"
+    def mutate(name, path, old, new):
+        expect_failure(name, lambda root: replace(os.path.join(root, path), old, new),
+                       "IDEA host co-location contract")
+
+    mutate("IDEA full test loses task-specific rerun", build,
+           "run: ./gradlew --no-daemon check test --rerun", "run: ./gradlew --no-daemon check")
+    mutate("IDEA full test reruns all compiler dependencies", build,
+           "run: ./gradlew --no-daemon check test --rerun", "run: ./gradlew --no-daemon check --rerun-tasks")
+    mutate("IDEA full test guard overlaps fast route", build,
+           f"id: full-tests\n        if: {full}", f"id: full-tests\n        if: {fast}")
+    mutate("IDEA fast check also runs full route", build,
+           f"if: {fast}\n        run: ./gradlew --no-daemon check",
+           "if: ${{ needs.scope.outputs.docs_only != 'true' }}\n        run: ./gradlew --no-daemon check")
+    mutate("IDEA evidence cleanup omitted", build,
+           "run: rm -rf build/reports/hostApiEvidence/idea build/test-results/test",
+           "run: echo stale")
+    mutate("IDEA inventory wrong per-class XML", build,
+           "--verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml",
+           "--verify-idea-junit build/test-results/test/TEST-unrelated.xml")
+    mutate("IDEA inventory outcome may be masked", build,
+           "id: idea-host-inventory\n", "id: idea-host-inventory\n        continue-on-error: true\n")
+    mutate("IDEA controls omitted", build,
+           "run: python3 scripts/test_database_host_api_inventory.py", "run: echo skipped")
+    mutate("IDEA diagnostic upload loses always", build,
+           "if: ${{ always() && needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}",
+           f"if: {full}")
+    mutate("IDEA artifact identity changes", build,
+           "name: idea-host-api-evidence\n", "name: unrelated-host-evidence\n")
+    mutate("IDEA receipt forged artifact id", build,
+           "ARTIFACT_ID: ${{ steps.idea-host-upload.outputs.artifact-id }}", "ARTIFACT_ID: 1")
+    mutate("IDEA receipt masks failed test", build, 'test "$outcome" = success || exit 1', "true")
+    mutate("IDEA receipt omits fresh files", build,
+           'test -s "build/reports/hostApiEvidence/idea/$file" || exit 1', "true")
+    mutate("IDEA Test output replaced with constant", build,
+           "idea_host_verified: ${{ steps.idea-host-receipt.outputs.verified }}", "idea_host_verified: true")
+    mutate("IDEA Gate output bypassed", build,
+           "IDEA_HOST_VERIFIED: ${{ needs.test.outputs.idea_host_verified }}", "IDEA_HOST_VERIFIED: true")
+    mutate("IDEA Gate accepts missing applicable receipt", build,
+           'if [ "$DOCS_ONLY" != false ] || [ "$IDEA_HOST_VERIFIED" != true ]; then',
+           'if [ "$DOCS_ONLY" != false ]; then')
+    mutate("IDEA Gate drops independent DataGrip", build,
+           'require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"',
+           'echo "DataGrip optional"')
+    mutate("IDEA duplicate Gradle invocation restored", host,
+           "run: python3 scripts/test_database_host_api_inventory.py",
+           "run: ./gradlew --no-daemon test --tests com.algorist.erdmaid.host.DatabaseHostApiPathTest")
+    mutate("IDEA co-location loses DataGrip 2026.3 guard", host,
+           "run: python3 scripts/datagrip_host_api_evidence.py --release 2026.3",
+           "run: echo skipped")
+    mutate("IDEA artifact id validation omitted", build,
+           '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1', "true")
+
+    def reorder(root):
+        path = Path(root, build)
+        text = path.read_text(encoding="utf-8")
+        start = text.index("      - name: Clean prior IDEA host API evidence\n")
+        end = text.index("      # Exactly one native Gradle invocation", start)
+        block = text[start:end]
+        text = text[:start] + text[end:]
+        destination = text.index("      - name: Collect exact IDEA host API evidence\n")
+        path.write_text(text[:destination] + block + text[destination:], encoding="utf-8")
+    expect_failure("IDEA cleanup reordered after fresh tests", reorder, "IDEA host co-location contract")
+
+
 def main():
     check_readme_packaging_scope()
     check_gradle_seed_input_paths(ROOT)
@@ -342,6 +509,8 @@ def main():
         return 1
 
     check_publisher_step_policy_fixtures()
+    check_idea_host_receipt_fixtures()
+    check_idea_host_policy_mutations()
 
     expect_success(
         "ephemeral workflow with lifecycle metadata",
