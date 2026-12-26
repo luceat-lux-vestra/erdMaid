@@ -273,6 +273,13 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
     }
 }
 
+// Realize the integrationTest task during configuration. Its registration
+// lazily adds the IntelliJ Platform Starter test-framework dependency to
+// integrationTestImplementation; if that first happens during execution
+// (Kover artifact generation discovers test tasks), Gradle rejects mutating
+// the configuration after integrationTestCompileClasspath was resolved.
+tasks.named("integrationTest").get()
+
 // Keep the ordinary required Test gate headless, but require the live-process
 // test sources to compile so Starter/Driver API drift cannot silently rot.
 tasks.named("check") {
