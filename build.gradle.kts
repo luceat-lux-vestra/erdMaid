@@ -371,6 +371,13 @@ tasks {
 // Informational only: codecov.yml sets no coverage gate.
 kover {
     currentProject {
+        sources {
+            // integrationTest is the Starter/Driver E2E harness, not production
+            // code. Excluding it also keeps Kover artifact generation from
+            // resolving its compile classpath (which conflicts with the lazy
+            // IntelliJ Platform test-framework dependency registration).
+            excludedSourceSets.add("integrationTest")
+        }
         instrumentation {
             // Starter/Driver is an explicit real-IDE acceptance gate. Keep Kover's onCheck report
             // from pulling the expensive integrationTest task into ordinary check/build execution.
