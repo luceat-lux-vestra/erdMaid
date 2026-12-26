@@ -72,9 +72,15 @@ private interface TrialAvailabilityRemote {
     fun getValue(): Boolean?
 }
 
+@Remote("javax.swing.tree.TreePath")
+private interface DatabaseTreePathRef
+
 @Remote("javax.swing.JTree")
 private interface DatabaseTreeSelectionRef {
-    fun expandRow(row: Int)
+    fun getPathForRow(row: Int): DatabaseTreePathRef?
+    fun getRowForPath(path: DatabaseTreePathRef): Int
+    fun isExpanded(path: DatabaseTreePathRef): Boolean
+    fun expandPath(path: DatabaseTreePathRef)
     fun setSelectionRows(rows: IntArray)
     fun scrollRowToVisible(row: Int)
     fun requestFocusInWindow(): Boolean
@@ -1129,6 +1135,7 @@ class LiveIdeSmokeTest {
             dataSourceName = H2_DRIVER_NAME,
             selectedObjects = setOf(H2_ORDERS_TABLE, SQLITE_USERS_TABLE),
             rightClickName = H2_ORDERS_TABLE,
+            alternateSources = mapOf(SQLITE_USERS_TABLE to SQLITE_DRIVER_NAME),
             sentinel = "ERDMAID_E2E_CROSS_DATASOURCE",
             expectedDiagnostic = "selection-cross-origin",
         )
@@ -1140,6 +1147,7 @@ class LiveIdeSmokeTest {
         rightClickName: String,
         sentinel: String,
         expectedDiagnostic: String,
+        alternateSources: Map<String, String> = emptyMap(),
     ) {
         expireNotifications()
         copyThroughIde(sentinel)
@@ -1147,6 +1155,7 @@ class LiveIdeSmokeTest {
             dataSourceName = dataSourceName,
             selectedObjects = selectedObjects,
             rightClickName = rightClickName,
+            alternateSources = alternateSources,
         )
         waitForErdMaidNotification(expectedDiagnostic)
         assertEquals(
@@ -1314,6 +1323,7 @@ class LiveIdeSmokeTest {
         selectedObjects: Set<String>,
         rightClickName: String,
         allowSuppressedAction: Boolean = false,
+        alternateSources: Map<String, String> = emptyMap(),
     ): Boolean {
         val databaseTree = currentDatabaseTree()
 
@@ -1322,39 +1332,10 @@ class LiveIdeSmokeTest {
                 .any { path -> path.path.last().contains(dataSourceName, ignoreCase = true) }
         }
 
-        expandDatabaseTreeContainers(
-            databaseTree = databaseTree,
-            dataSourceName = dataSourceName,
-            selectedObjects = selectedObjects,
-        )
-        waitFor(
-            message = "$selectedObjects are visible in the synchronized Database tree",
-            timeout = 2.minutes,
-            errorMessage = { visiblePaths ->
-                buildString {
-                    appendLine("Database tree did not expose each requested object exactly once.")
-                    appendLine("Requested: $selectedObjects")
-                    appendLine("Visible paths:")
-                    visiblePaths.forEach { path ->
-                        appendLine("  " + path.joinToString(" | "))
-                    }
-                }.trimEnd()
-            },
-            getter = {
-                databaseTree.collectExpandedPaths().map { it.path }
-            },
-            checker = { visiblePaths ->
-                selectedObjects.all { expected ->
-                    visiblePaths.count { path ->
-                        path.last().matchesDatabaseTreeLabel(expected)
-                    } == 1
-                }
-            },
-        )
-
-        val visible = databaseTree.collectExpandedPaths()
-        val selectedRows = selectedObjects.map { expected ->
-            visible.single { path -> path.path.last().matchesDatabaseTreeLabel(expected) }
+        val readiness = databaseTreeReadiness(dataSourceName, selectedObjects, alternateSources)
+        expandDatabaseTreeContainers(databaseTree, readiness, selectedObjects)
+        val selectedRows = checkNotNull(readiness.exactRows(databaseTree.snapshotPaths())) {
+            "Database tree no longer exposes each exact object through its intended datasource and group"
         }
         withContext(OnDispatcher.EDT) {
             cast(databaseTree.component, DatabaseTreeSelectionRef::class)
@@ -1365,6 +1346,10 @@ class LiveIdeSmokeTest {
             selectedObjects.size,
             selected.size,
             "real Database tree must select exactly the intended database objects",
+        )
+        assertTrue(
+            readiness.selectionMatches(selectedRows, selected.map { it.path }),
+            "real Database tree selection must preserve datasource, group and object identity",
         )
         for (expected in selectedObjects) {
             assertEquals(
@@ -1389,6 +1374,10 @@ class LiveIdeSmokeTest {
             selectedObjects.size,
             popupSelection.size,
             "opening the Database popup must preserve the intended selection size",
+        )
+        assertTrue(
+            readiness.selectionMatches(selectedRows, popupSelection.map { it.path }),
+            "opening the Database popup must preserve datasource, group and object identity",
         )
         for (expected in selectedObjects) {
             assertEquals(
@@ -1479,59 +1468,93 @@ class LiveIdeSmokeTest {
         return databaseTree
     }
 
+    private fun JTreeUiComponent.snapshotPaths(): List<DatabaseTreeRow> =
+        collectExpandedPaths().map { DatabaseTreeRow(it.row, it.path) }
+
+    private fun databaseTreeReadiness(
+        dataSourceName: String,
+        selectedObjects: Set<String>,
+        alternateSources: Map<String, String> = emptyMap(),
+    ): DatabaseTreeReadiness {
+        require(alternateSources.keys.all { it in selectedObjects })
+        val targets = selectedObjects.map { name ->
+            val source = when (val sourceName = alternateSources[name] ?: dataSourceName) {
+                H2_DRIVER_NAME -> DatabaseTreeSource(
+                    sourceName, schema = "PUBLIC", containers = setOf("PUBLIC"),
+                    databasePrefix = "ERDMAID_E2E_",
+                )
+                SQLITE_DRIVER_NAME -> DatabaseTreeSource(
+                    sourceName, schema = null,
+                    containers = setOf("main", "erdmaid-e2e", "erdmaid-e2e.sqlite"),
+                )
+                else -> error("Unrecognized disposable Database Tools datasource: $sourceName")
+            }
+            DatabaseTreeTarget(
+                source,
+                if (name == H2_VIEW_NAME) DatabaseObjectGroup.VIEWS else DatabaseObjectGroup.TABLES,
+                name,
+            )
+        }
+        return DatabaseTreeReadiness(targets)
+    }
+
     private fun Driver.expandDatabaseTreeContainers(
         databaseTree: JTreeUiComponent,
         dataSourceName: String,
         selectedObjects: Set<String>,
+    ) = expandDatabaseTreeContainers(
+        databaseTree,
+        databaseTreeReadiness(dataSourceName, selectedObjects),
+        selectedObjects,
+    )
+
+    private fun Driver.expandDatabaseTreeContainers(
+        databaseTree: JTreeUiComponent,
+        readiness: DatabaseTreeReadiness,
+        selectedObjects: Set<String>,
     ) {
         val tree = cast(databaseTree.component, DatabaseTreeSelectionRef::class)
 
-        // Database Tools can expose datasource -> database/schema -> object group lazily.
-        // Expand one shallow level at a time and stop as soon as the requested database
-        // objects become visible. Do not use expandAll(): expanding table children
-        // (columns/keys/indexes) produces thousands of rows and makes popup selection
-        // depend on viewport/rendering details rather than the database-object boundary.
-        for (depth in 1..6) {
-            databaseTree.waitForNodesLoaded(30.seconds)
-            val visible = databaseTree.collectExpandedPaths()
-
-            if (selectedObjects.all { expected ->
-                    visible.count { path ->
-                        path.path.last().matchesDatabaseTreeLabel(expected)
-                    } == 1
-                }
-            ) {
-                return
-            }
-
-            val rowsToExpand = visible
-                .filter { path ->
-                    path.path.any { label ->
-                        label.contains(dataSourceName, ignoreCase = true)
+        // The DataGrip full-run failure showed PUBLIC/tables 10 with no requested
+        // leaves, although other schemas and unrelated metadata were expanded. A
+        // one-pass walk by depth cannot revisit asynchronously arriving groups.
+        // Converge within the existing two-minute readiness wait, taking a fresh
+        // rendered snapshot each poll and expanding at most one exact container.
+        waitFor(
+            message = "$selectedObjects are visible in the synchronized Database tree",
+            timeout = 2.minutes,
+            errorMessage = { rows ->
+                buildString {
+                    appendLine("Database tree did not expose each requested object exactly once in its intended datasource and group.")
+                    appendLine("Requested: $selectedObjects")
+                    appendLine("Visible paths:")
+                    rows.forEach { appendLine("  " + it.path.joinToString(" | ")) }
+                }.trimEnd()
+            },
+            getter = {
+                readiness.advance({ databaseTree.snapshotPaths() }) { path ->
+                    val row = DatabaseTreeReadiness.uniquePath(databaseTree.snapshotPaths(), path)
+                        ?: return@advance false
+                    // A stable Swing TreePath, not a cached row number, owns the
+                    // expansion. Reconcile against another actual rendered path
+                    // snapshot before acting, declining a shifted/ambiguous row.
+                    val handle = withContext(OnDispatcher.EDT) { tree.getPathForRow(row.row) }
+                        ?: return@advance false
+                    val confirmed = databaseTree.snapshotPaths()
+                    withContext(OnDispatcher.EDT) {
+                        if (!DatabaseTreeReadiness.matchesCurrentIdentity(confirmed, path, tree.getRowForPath(handle)) ||
+                            tree.isExpanded(handle)
+                        ) {
+                            false
+                        } else {
+                            tree.expandPath(handle)
+                            true
+                        }
                     }
                 }
-                .filter { path -> path.path.size == depth }
-                .filterNot { path ->
-                    selectedObjects.any { expected ->
-                        path.path.last().matchesDatabaseTreeLabel(expected)
-                    }
-                }
-                .map { it.row }
-                .distinct()
-
-            if (rowsToExpand.isEmpty()) {
-                continue
-            }
-
-            // Expanding an earlier row inserts children below it and invalidates the
-            // cached row indices of later siblings. The IDEA 2026.3 multi-schema
-            // evidence showed ARCHIVE/SALES expanded but PUBLIC left collapsed.
-            // Expand bottom-up so inserting descendants cannot shift any of the
-            // remaining row indices captured from this tree snapshot.
-            withContext(OnDispatcher.EDT) {
-                rowsToExpand.sortedDescending().forEach(tree::expandRow)
-            }
-        }
+            },
+            checker = { readiness.exactRows(it) != null },
+        )
     }
 
     private fun Driver.waitForClipboardDocument(sentinel: String): String {
