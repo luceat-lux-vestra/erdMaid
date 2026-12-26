@@ -239,6 +239,15 @@ jobs:
         if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
         run: ./gradlew --no-daemon check test --rerun
 
+      # Advisory only: codecov.yml is informational, no coverage gate.
+      - name: Upload coverage to Codecov
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: build/reports/kover/report.xml
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+
       - name: Collect exact IDEA host API evidence
         id: idea-host-inventory
         if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}

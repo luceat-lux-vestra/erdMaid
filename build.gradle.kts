@@ -31,6 +31,7 @@ plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.21"
     id("org.jetbrains.intellij.platform") version "2.20.1"
     id("org.jetbrains.changelog") version "2.5.0"
+    id("org.jetbrains.kotlinx.kover") version "0.9.11" // Code coverage reporting.
 }
 
 val buildTimestampVersion: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yy.MM.dd.HHmmss"))
@@ -272,6 +273,13 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
     }
 }
 
+// Realize the integrationTest task during configuration. Its registration
+// lazily adds the IntelliJ Platform Starter test-framework dependency to
+// integrationTestImplementation; if that first happens during execution
+// (Kover artifact generation discovers test tasks), Gradle rejects mutating
+// the configuration after integrationTestCompileClasspath was resolved.
+tasks.named("integrationTest").get()
+
 // Keep the ordinary required Test gate headless, but require the live-process
 // test sources to compile so Starter/Driver API drift cannot silently rot.
 tasks.named("check") {
@@ -363,5 +371,31 @@ tasks {
 
     publishPlugin {
         dependsOn(patchChangelog)
+    }
+}
+
+// Configure Kover coverage reporting (parity with MarkFlow/zMyBatis).
+// Informational only: codecov.yml sets no coverage gate.
+kover {
+    currentProject {
+        sources {
+            // integrationTest is the Starter/Driver E2E harness, not production
+            // code. Excluding it also keeps Kover artifact generation from
+            // resolving its compile classpath (which conflicts with the lazy
+            // IntelliJ Platform test-framework dependency registration).
+            excludedSourceSets.add("integrationTest")
+        }
+        instrumentation {
+            // Starter/Driver is an explicit real-IDE acceptance gate. Keep Kover's onCheck report
+            // from pulling the expensive integrationTest task into ordinary check/build execution.
+            disabledForTestTasks.add("integrationTest")
+        }
+    }
+    reports {
+        total {
+            xml {
+                onCheck = true
+            }
+        }
     }
 }
