@@ -141,9 +141,11 @@ class DatabaseTreeReadinessTest {
         assertNull(readiness.exactRows(rows(source, database, schema, tables, orders,
             orders + "columns 3" + "ERDMAID_H2_USERS")))
         val present = readiness.exactRows(rows(source, database, schema, tables, orders, users))!!
-        assertTrue(readiness.selectionMatches(present, listOf(users, orders)))
-        assertFalse(readiness.selectionMatches(present, listOf(orders, orders)))
-        assertFalse(readiness.selectionMatches(present, listOf(orders, views + "ERDMAID_H2_USERS")))
+        val handleRows = present.map(DatabaseTreeRow::row)
+        assertTrue(readiness.selectionMatches(present, handleRows, listOf(true, true), 2, listOf(users, orders)))
+        assertFalse(readiness.selectionMatches(present, handleRows, listOf(true, true), 2, listOf(orders, orders)))
+        // The leaf projection cannot make a wrong-origin actual handle acceptable.
+        assertFalse(readiness.selectionMatches(null, handleRows, listOf(true, true), 2, listOf(orders, views + "ERDMAID_H2_USERS")))
     }
 
     @Test
@@ -166,6 +168,48 @@ class DatabaseTreeReadinessTest {
         val view = views + "ERDMAID_H2_ORDER_VIEW"
         assertNotNull(mixedView.exactRows(rows(source, database, schema, tables, orders, views, view)))
         assertNull(mixedView.exactRows(rows(source, database, schema, tables, orders, tables + "ERDMAID_H2_ORDER_VIEW")))
+    }
+
+    @Test
+    fun rootHiddenSdkProjectionCannotRejectCorrectStableSelection() {
+        val exact = readiness.exactRows(rows(source, database, schema, tables, orders, users))!!
+        val handles = exact.map(DatabaseTreeRow::row)
+        // Pinned SDK expanded paths drop a hidden root; selected paths retain it.
+        val projected = listOf(listOf("hidden Swing root") + users, listOf("hidden Swing root") + orders)
+        assertFalse(exact.map(DatabaseTreeRow::path).toSet() == projected.toSet())
+        assertTrue(readiness.selectionMatches(exact, handles, listOf(true, true), 2, projected))
+        assertFalse(readiness.selectionMatches(exact, handles.reversed(), listOf(true, true), 2, projected))
+        assertFalse(readiness.selectionMatches(exact, handles, listOf(true, false), 2, projected))
+        assertFalse(readiness.selectionMatches(exact, handles, listOf(true, true), 3, projected))
+        assertFalse(readiness.selectionMatches(exact, listOf(handles[0], handles[0]), listOf(true, true), 2, projected))
+        assertFalse(readiness.selectionMatches(exact, listOf(handles[0], -1), listOf(true, true), 2, projected))
+    }
+
+    @Test
+    fun rootVisibleSdkProjectionStillRequiresFreshOriginGroupAndExactLeafSet() {
+        val root = listOf("visible Swing root")
+        val actual = rows(root, root + source, root + database, root + schema, root + tables, root + orders, root + users)
+        val exact = readiness.exactRows(actual)!!
+        val handles = exact.map(DatabaseTreeRow::row)
+        // Pinned SDK expanded paths retain a visible root; selected paths drop it.
+        val projected = listOf(orders, users)
+        assertFalse(exact.map(DatabaseTreeRow::path).toSet() == projected.toSet())
+        assertTrue(readiness.identityMatches(exact, handles))
+        assertTrue(readiness.selectionMatches(exact, handles, listOf(true, true), 2, projected))
+        assertFalse(readiness.selectionMatches(exact, handles, listOf(true, true), 2, listOf(orders, orders)))
+        assertFalse(readiness.selectionMatches(exact, handles, listOf(true, true), 2, listOf(orders, views + "WRONG_LEAF")))
+        val shifted = rows(root, root + source, root + database, root + schema, root + tables,
+            root + tables + "other", root + orders, root + users)
+        val current = readiness.exactRows(shifted)!!
+        assertFalse(readiness.identityMatches(current, handles))
+        assertTrue(readiness.selectionMatches(current, current.map(DatabaseTreeRow::row), listOf(true, true), 2, projected))
+        val wrongGroup = readiness.exactRows(rows(root, root + source, root + database, root + schema,
+            root + tables, root + orders, root + views, root + views + "ERDMAID_H2_USERS"))
+        assertFalse(readiness.selectionMatches(wrongGroup, handles, listOf(true, true), 2, projected))
+        val wrongSource = readiness.exactRows(rows(root, root + source, root + database, root + schema,
+            root + tables, root + orders, root + sqliteSource, root + sqliteSchema, root + sqliteTables,
+            root + sqliteTables + "ERDMAID_H2_USERS"))
+        assertFalse(readiness.selectionMatches(wrongSource, handles, listOf(true, true), 2, projected))
     }
 
     @Test

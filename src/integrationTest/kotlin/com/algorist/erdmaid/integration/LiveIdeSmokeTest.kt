@@ -81,6 +81,9 @@ private interface DatabaseTreeSelectionRef {
     fun getRowForPath(path: DatabaseTreePathRef): Int
     fun isExpanded(path: DatabaseTreePathRef): Boolean
     fun expandPath(path: DatabaseTreePathRef)
+    fun isPathSelected(path: DatabaseTreePathRef): Boolean
+    fun getSelectionCount(): Int
+    fun isRootVisible(): Boolean
     fun setSelectionRows(rows: IntArray)
     fun scrollRowToVisible(row: Int)
     fun requestFocusInWindow(): Boolean
@@ -1337,9 +1340,27 @@ class LiveIdeSmokeTest {
         val selectedRows = checkNotNull(readiness.exactRows(databaseTree.snapshotPaths())) {
             "Database tree no longer exposes each exact object through its intended datasource and group"
         }
+        val tree = cast(databaseTree.component, DatabaseTreeSelectionRef::class)
+        // Capture actual stable Swing paths before selection, not row indices or
+        // renderer-only paths. Revalidate every handle's current exact row first.
+        val expectedPaths = withContext(OnDispatcher.EDT) {
+            selectedRows.map { row ->
+                checkNotNull(tree.getPathForRow(row.row)) {
+                    "Database tree path disappeared before selection: ${row.path}"
+                }
+            }
+        }
+        val beforeSelection = readiness.exactRows(databaseTree.snapshotPaths())
+        val rowsToSelect = withContext(OnDispatcher.EDT) {
+            expectedPaths.map(tree::getRowForPath)
+        }
+        assertTrue(
+            readiness.identityMatches(beforeSelection, rowsToSelect),
+            "Database tree exact paths changed before selection; expected=${describeTreeRows(beforeSelection)} " +
+                "stableHandleRows=$rowsToSelect",
+        )
         withContext(OnDispatcher.EDT) {
-            cast(databaseTree.component, DatabaseTreeSelectionRef::class)
-                .setSelectionRows(selectedRows.map { it.row }.toIntArray())
+            tree.setSelectionRows(rowsToSelect.toIntArray())
         }
         val selected = databaseTree.collectSelectedPaths()
         assertEquals(
@@ -1347,9 +1368,8 @@ class LiveIdeSmokeTest {
             selected.size,
             "real Database tree must select exactly the intended database objects",
         )
-        assertTrue(
-            readiness.selectionMatches(selectedRows, selected.map { it.path }),
-            "real Database tree selection must preserve datasource, group and object identity",
+        val verifiedRows = assertStableDatabaseSelection(
+            databaseTree, tree, readiness, selectedRows, expectedPaths, selected.map { it.path }, "before popup",
         )
         for (expected in selectedObjects) {
             assertEquals(
@@ -1361,12 +1381,12 @@ class LiveIdeSmokeTest {
 
         // Use the shipping popup registration, not direct action invocation. Right-clicking one
         // already-selected row must preserve the multi-selection used to build AnActionEvent.
-        val rightClickRow = selectedRows.single {
+        val rightClickRow = verifiedRows.single {
             it.path.last().matchesDatabaseTreeLabel(rightClickName)
         }.row
         openDatabaseTreeContextMenu(
             databaseTree = databaseTree,
-            selectionRows = selectedRows.map { it.row }.toIntArray(),
+            selectionRows = verifiedRows.map { it.row }.toIntArray(),
             rightClickRow = rightClickRow,
         )
         val popupSelection = databaseTree.collectSelectedPaths()
@@ -1375,9 +1395,8 @@ class LiveIdeSmokeTest {
             popupSelection.size,
             "opening the Database popup must preserve the intended selection size",
         )
-        assertTrue(
-            readiness.selectionMatches(selectedRows, popupSelection.map { it.path }),
-            "opening the Database popup must preserve datasource, group and object identity",
+        assertStableDatabaseSelection(
+            databaseTree, tree, readiness, selectedRows, expectedPaths, popupSelection.map { it.path }, "after popup",
         )
         for (expected in selectedObjects) {
             assertEquals(
@@ -1401,6 +1420,54 @@ class LiveIdeSmokeTest {
             timeout = 30.seconds,
         ).click()
         return true
+    }
+
+    private fun describeTreeRows(rows: List<DatabaseTreeRow>?): String =
+        rows?.take(16)?.joinToString { "${it.row}:${describeTreePath(it.path)}" } ?: "<exact rows unavailable>"
+
+    private fun describeTreePath(path: List<String>): String =
+        path.take(12).joinToString(" | ") { it.take(160) }
+
+    private data class StableDatabaseSelection(
+        val rootVisible: Boolean,
+        val handleRows: List<Int>,
+        val pathSelected: List<Boolean>,
+        val selectionCount: Int,
+    )
+
+    private fun Driver.assertStableDatabaseSelection(
+        databaseTree: JTreeUiComponent,
+        tree: DatabaseTreeSelectionRef,
+        readiness: DatabaseTreeReadiness,
+        originalExpectedRows: List<DatabaseTreeRow>,
+        expectedPaths: List<DatabaseTreePathRef>,
+        renderedSelected: List<List<String>>,
+        stage: String,
+    ): List<DatabaseTreeRow> {
+        val exactRows = readiness.exactRows(databaseTree.snapshotPaths())
+        val selection = withContext(OnDispatcher.EDT) {
+            StableDatabaseSelection(
+                rootVisible = tree.isRootVisible(),
+                handleRows = expectedPaths.map(tree::getRowForPath),
+                pathSelected = expectedPaths.map(tree::isPathSelected),
+                selectionCount = tree.getSelectionCount(),
+            )
+        }
+        // Driver 263's expanded and selected renderer paths treat root visibility
+        // oppositely. The actual Swing path membership, count and fresh rendered
+        // origin/schema/group rows are authoritative; leaf-name checks are retained.
+        // Do not normalize away any unexpected labels or invoke export on mismatch.
+        assertTrue(
+            readiness.selectionMatches(
+                exactRows, selection.handleRows, selection.pathSelected, selection.selectionCount, renderedSelected,
+            ),
+            "Database tree selection identity mismatch ($stage): rootVisible=${selection.rootVisible}, " +
+                "originalExpected=${describeTreeRows(originalExpectedRows)}, freshExpected=${describeTreeRows(exactRows)}, " +
+                "stableHandleRows=${selection.handleRows}, " +
+                "pathSelected=${selection.pathSelected}, selectionCount=${selection.selectionCount}, " +
+                "renderedSelected=${renderedSelected.take(16).map(::describeTreePath)}",
+        )
+        return checkNotNull(exactRows)
     }
 
     private fun Driver.openDatabaseTreeContextMenu(

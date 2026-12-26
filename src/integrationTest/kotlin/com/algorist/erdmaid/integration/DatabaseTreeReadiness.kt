@@ -106,9 +106,31 @@ internal class DatabaseTreeReadiness(private val targets: List<DatabaseTreeTarge
         return if (expansionPaths(visible).any(tryExpand)) snapshot() else visible
     }
 
-    /** Compare actual selected paths against the exact source/group/object paths we identified. */
-    fun selectionMatches(expected: List<DatabaseTreeRow>, actual: List<List<String>>): Boolean =
-        expected.size == actual.size && expected.map(DatabaseTreeRow::path).toSet() == actual.toSet()
+    /** The actual row of each stable Swing TreePath must still bind to its fresh exact source/group/object row. */
+    fun identityMatches(expected: List<DatabaseTreeRow>?, handleRows: List<Int>): Boolean =
+        expected != null && expected.size == targets.size && handleRows.size == targets.size &&
+            handleRows.all { it >= 0 } && handleRows.distinct().size == handleRows.size &&
+            expected.map(DatabaseTreeRow::row) == handleRows
+
+    /**
+     * Stable actual Swing handles and selection count prove the entire selected set.
+     * The SDK's rendered selected paths project the hidden/visible root differently
+     * from its expanded paths; independently prove exact rendered leaf names, not
+     * equality of renderer path lists or removal of an arbitrary ancestor.
+     */
+    fun selectionMatches(
+        expected: List<DatabaseTreeRow>?,
+        handleRows: List<Int>,
+        pathSelected: List<Boolean>,
+        selectionCount: Int,
+        renderedSelected: List<List<String>>,
+    ): Boolean =
+        identityMatches(expected, handleRows) &&
+            pathSelected.size == targets.size && pathSelected.all { it } &&
+            selectionCount == targets.size && renderedSelected.size == targets.size &&
+            targets.all { target ->
+                renderedSelected.count { path -> path.lastOrNull()?.matchesTreeLabel(target.name) == true } == 1
+            }
 
     companion object {
         fun uniquePath(rows: List<DatabaseTreeRow>, path: List<String>): DatabaseTreeRow? =
