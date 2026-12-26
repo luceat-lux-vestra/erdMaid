@@ -61,6 +61,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          IN_REPO_HEAD: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           MERGE_SHA: ${{ github.sha }}
           CHECKOUT_OUTCOME: ${{ steps.scope-checkout.outcome }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
@@ -76,8 +78,8 @@ jobs:
 
           if [ "${EVENT_NAME:-pull_request}" != "pull_request" ]; then
             echo "Non-PR event (${EVENT_NAME:-unknown}) runs full qualification."
-          elif [ "${REQUEST_FULL:-false}" = "true" ]; then
-            echo "run-full-e2e label requested full qualification (Plugin Verifier, Host API Evidence, and Starter E2E)."
+          elif [[ "${REQUEST_FULL:-false}" == true || ( "${IN_REPO_HEAD:-false}" == true && "${HEAD_REF:-}" == ci/full-e2e/?* ) ]]; then
+            echo "Full qualification requested by the run-full-e2e label or same-repository ci/full-e2e/ branch (Plugin Verifier, Host API Evidence, and Starter E2E)."
           elif [ "$CHECKOUT_OUTCOME" = success ] &&
              [ "$(git rev-parse HEAD)" = "$MERGE_SHA" ] &&
              [ "$(git show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA" ]; then
@@ -183,6 +185,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      idea_host_verified: ${{ steps.idea-host-receipt.outputs.verified }}
     env:
       JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
     steps:
@@ -211,11 +215,69 @@ jobs:
           cache-read-only: true
           cache-disabled: ${{ startsWith(github.head_ref, 'dependabot/') }}
 
-      # One native Gradle invocation; isolate the daemon from the outset.
-      # A failed command fails the gate without log-signature retries.
+      # Keep IDEA inventory controls on exactly the full host route. Clear
+      # the side-effect files and per-class JUnit result before its real test run.
+      - name: Check IDEA inventory negative controls
+        id: idea-host-controls
+        if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        run: python3 scripts/test_database_host_api_inventory.py
+
+      - name: Clean prior IDEA host API evidence
+        id: idea-host-clean
+        if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        run: rm -rf build/reports/hostApiEvidence/idea build/test-results/test
+
+      # Exactly one native Gradle invocation per applicable route. The full
+      # route forces only :test to execute, even with a warm Gradle build cache:
+      # JUnit XML alone cannot prove the generated IDE-home side effect is fresh.
       - name: Run Tests
-        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.host_api_evidence == 'false' }}
         run: ./gradlew --no-daemon check
+
+      - name: Run full Tests with fresh IDEA host evidence
+        id: full-tests
+        if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        run: ./gradlew --no-daemon check test --rerun
+
+      - name: Collect exact IDEA host API evidence
+        id: idea-host-inventory
+        if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        run: |
+          python3 scripts/database_host_api_inventory.py \
+            --verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml \
+            --evidence-dir build/reports/hostApiEvidence/idea \
+            --output build/reports/hostApiEvidence/idea/api-inventory.json
+
+      - name: Upload IDEA API evidence
+        id: idea-host-upload
+        if: ${{ always() && needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: idea-host-api-evidence
+          path: build/reports/hostApiEvidence/idea
+          if-no-files-found: warn
+
+      - name: Confirm IDEA host API evidence
+        id: idea-host-receipt
+        if: ${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}
+        shell: bash
+        env:
+          CONTROLS_OUTCOME: ${{ steps.idea-host-controls.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.idea-host-clean.outcome }}
+          TEST_OUTCOME: ${{ steps.full-tests.outcome }}
+          INVENTORY_OUTCOME: ${{ steps.idea-host-inventory.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.idea-host-upload.outcome }}
+          ARTIFACT_ID: ${{ steps.idea-host-upload.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          for outcome in "$CONTROLS_OUTCOME" "$CLEANUP_OUTCOME" "$TEST_OUTCOME" "$INVENTORY_OUTCOME" "$UPLOAD_OUTCOME"; do
+            test "$outcome" = success || exit 1
+          done
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          for file in idea-home.txt target-evidence.txt api-inventory.json; do
+            test -s "build/reports/hostApiEvidence/idea/$file" || exit 1
+          done
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
 
       - name: Show large-workload proof evidence
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -750,6 +812,7 @@ jobs:
           DEPENDENCY_REVIEW_RESULT: ${{ needs.dependencyReview.result }}
           HOST_API_REQUIRED: ${{ needs.scope.outputs.host_api_evidence }}
           HOST_API_RESULT: ${{ needs.hostApiEvidence.result }}
+          IDEA_HOST_VERIFIED: ${{ needs.test.outputs.idea_host_verified }}
           STARTER_E2E_REQUIRED: ${{ needs.scope.outputs.starter_e2e }}
           STARTER_E2E_RESULT: ${{ needs.starterE2E.result }}
         shell: bash
@@ -818,6 +881,26 @@ jobs:
 
           require_conditional "Verify plugin" "$EXTENDED_REQUIRED" "$VERIFY_RESULT"
           require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"
+          # The separate Host API job now proves DataGrip; IDEA's exact
+          # evidence is produced once by Test and requires its own receipt.
+          case "$HOST_API_REQUIRED" in
+            true)
+              if [ "$DOCS_ONLY" != false ] || [ "$IDEA_HOST_VERIFIED" != true ]; then
+                echo "::error::Applicable IDEA Host API evidence is missing or scope is inconsistent."
+                failed=1
+              fi
+              ;;
+            false)
+              if [ -n "$IDEA_HOST_VERIFIED" ]; then
+                echo "::error::IDEA Host API receipt is unexpected on this route."
+                failed=1
+              fi
+              ;;
+            *)
+              echo "::error::IDEA Host API evidence applicability is unknown."
+              failed=1
+              ;;
+          esac
           require_conditional "Starter E2E" "$STARTER_E2E_REQUIRED" "$STARTER_E2E_RESULT"
 
           exit "$failed"

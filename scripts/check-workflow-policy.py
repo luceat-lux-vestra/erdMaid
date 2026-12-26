@@ -748,8 +748,7 @@ def check_qodana_release_boundary(root):
 def check_native_gradle_validation(root):
     # Review the executable workflow contract, not a second Gradle wrapper.
     expected = {
-        "build.yml": ("run: ./gradlew --no-daemon check", "(set -o pipefail; ./gradlew --no-daemon verifyPlugin 2>&1 | tee"),
-        "host-api-evidence.yml": ("run: ./gradlew --no-daemon test --tests com.algorist.erdmaid.host.DatabaseHostApiPathTest",),
+        "build.yml": ("(set -o pipefail; ./gradlew --no-daemon verifyPlugin 2>&1 | tee",),
         "marketplace-candidate.yml": ("run: ./gradlew --no-daemon check", "run: ./gradlew --no-daemon verifyPlugin"),
         "release.yml": ("./gradlew --no-daemon check", "./gradlew --no-daemon verifyPlugin"),
     }
@@ -763,6 +762,185 @@ def check_native_gradle_validation(root):
                 raise ValueError(f"{name} requires exactly one native Gradle validation: {command}")
         if re.search(r"(?:run:[ \t]+)?\./gradlew --no-daemon (?:check|verifyPlugin|test\b)[^\n]*\|\|", workflow):
             raise ValueError(f"{name} masks Gradle validation failure")
+
+
+def check_full_qualification_intent(root):
+    """Bind the pre-open full branch intent to data, never shell interpolation."""
+    with open(os.path.join(root, ".github/workflows/build.yml"), encoding="utf-8") as handle:
+        jobs = read_jobs(handle.read())
+    step = release_named_step(jobs.get("scope", ""), "Select validation scope")
+    binding = {
+        "EVENT_NAME": "${{ github.event_name }}",
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "HEAD_REF": "${{ github.event.pull_request.head.ref }}",
+        "IN_REPO_HEAD": "${{ github.event.pull_request.head.repo.full_name == github.repository }}",
+        "MERGE_SHA": "${{ github.sha }}",
+        "CHECKOUT_OUTCOME": "${{ steps.scope-checkout.outcome }}",
+        "IS_DRAFT": "${{ github.event.pull_request.draft }}",
+        "REQUEST_FULL": "${{ contains(github.event.pull_request.labels.*.name, 'run-full-e2e') }}",
+    }
+    lines = release_shell_lines(step)
+    selector = 'elif [[ "${REQUEST_FULL:-false}" == true || ( "${IN_REPO_HEAD:-false}" == true && "${HEAD_REF:-}" == ci/full-e2e/?* ) ]]; then'
+    draft = 'if [ "${EVENT_NAME:-pull_request}" = "pull_request" ] && [ "${IS_DRAFT:-false}" = true ]; then'
+    if (release_active_fields(step, 8) != {"id", "env", "shell", "run"}
+            or release_single_line_scalar(step, "id", 8) != "scope"
+            or release_single_line_scalar(step, "shell", 8) != "bash"
+            or release_block_mapping(step, "env", 8) != binding
+            or lines.count(selector) != 1
+            or lines.count(draft) != 1
+            or lines.index(selector) >= lines.index(draft)
+            or any("${{" in line for line in lines)):
+        raise ValueError("full qualification intent binding differs")
+    # Predeclared full branches must not cause the metadata workflow to create
+    # another full-label event. The existing path labels remain independent.
+    for path in (".github/labeler.yml", ".github/workflows/pr-metadata.yml"):
+        with open(os.path.join(root, path), encoding="utf-8") as handle:
+            if any("run-full-e2e" in line for line in handle if not line.lstrip().startswith("#")):
+                raise ValueError("full qualification intent must not be applied by metadata automation")
+
+
+def check_idea_host_colocation(root):
+    """Bind the full-route IDEA receipt to the sole native Test invocation."""
+    with open(os.path.join(root, ".github/workflows/build.yml"), encoding="utf-8") as handle:
+        jobs = read_jobs(handle.read())
+    with open(os.path.join(root, ".github/workflows/host-api-evidence.yml"), encoding="utf-8") as handle:
+        host_workflow = handle.read()
+    test = jobs.get("test", "")
+    gate = jobs.get("mergeGate", "")
+    full = "${{ needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}"
+    fast = "${{ needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.host_api_evidence == 'false' }}"
+    upload_guard = "${{ always() && needs.scope.outputs.docs_only == 'false' && needs.scope.outputs.host_api_evidence == 'true' }}"
+    names = []
+    receipt_env = {
+        "CONTROLS_OUTCOME": "${{ steps.idea-host-controls.outcome }}",
+        "CLEANUP_OUTCOME": "${{ steps.idea-host-clean.outcome }}",
+        "TEST_OUTCOME": "${{ steps.full-tests.outcome }}",
+        "INVENTORY_OUTCOME": "${{ steps.idea-host-inventory.outcome }}",
+        "UPLOAD_OUTCOME": "${{ steps.idea-host-upload.outcome }}",
+        "ARTIFACT_ID": "${{ steps.idea-host-upload.outputs.artifact-id }}",
+    }
+
+    def require_step(name, guard, *, identity=None, command=None, shell_lines=None,
+                     shell=None, env=None, artifact=False):
+        step = release_named_step(test, name)
+        fields = {"if"}
+        if identity is not None:
+            fields.add("id")
+        if command is not None or shell_lines is not None:
+            fields.add("run")
+        if shell is not None:
+            fields.add("shell")
+        if env is not None:
+            fields.add("env")
+        if artifact:
+            fields.update({"uses", "with"})
+        if (release_active_fields(step, 8) != fields
+                or release_single_line_scalar(step, "if", 8) != guard
+                or release_single_line_scalar(step, "id", 8) != identity
+                or release_single_line_scalar(step, "shell", 8) != shell
+                or (command is not None and release_single_line_scalar(step, "run", 8) != command)
+                or (shell_lines is not None and release_shell_lines(step) != shell_lines)
+                or (env is not None and release_block_mapping(step, "env", 8) != env)):
+            raise ValueError(f"{name} guard, command or evidence binding differs")
+        if artifact:
+            action = release_single_line_scalar(step, "uses", 8) or ""
+            if (not re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}(?: # v[^\s]+)?", action)
+                    or release_block_mapping(step, "with", 8) != {
+                        "name": "idea-host-api-evidence",
+                        "path": "build/reports/hostApiEvidence/idea",
+                        "if-no-files-found": "warn",
+                    }):
+                raise ValueError("IDEA host artifact contract differs")
+        names.append(name)
+
+    try:
+        if (not test or not gate or set(read_jobs(host_workflow)) != {"datagrip-host-api-evidence"}
+                or "./gradlew" in host_workflow or "idea-host-api-evidence" in host_workflow
+                or release_block_mapping(test, "outputs", 4) != {
+                    "idea_host_verified": "${{ steps.idea-host-receipt.outputs.verified }}",
+                }
+                or re.search(r"(?m)^    continue-on-error:", test)
+                or test.count("./gradlew") != 2):
+            raise ValueError("exactly one Test invocation per scope and separate DataGrip required")
+        require_step("Check IDEA inventory negative controls", full, identity="idea-host-controls",
+                     command="python3 scripts/test_database_host_api_inventory.py")
+        require_step("Clean prior IDEA host API evidence", full, identity="idea-host-clean",
+                     command="rm -rf build/reports/hostApiEvidence/idea build/test-results/test")
+        require_step("Run Tests", fast, command="./gradlew --no-daemon check")
+        require_step("Run full Tests with fresh IDEA host evidence", full, identity="full-tests",
+                     command="./gradlew --no-daemon check test --rerun")
+        require_step("Collect exact IDEA host API evidence", full, identity="idea-host-inventory",
+                     shell_lines=[
+                         "python3 scripts/database_host_api_inventory.py \\",
+                         "--verify-idea-junit build/test-results/test/TEST-com.algorist.erdmaid.host.DatabaseHostApiPathTest.xml \\",
+                         "--evidence-dir build/reports/hostApiEvidence/idea \\",
+                         "--output build/reports/hostApiEvidence/idea/api-inventory.json",
+                     ])
+        require_step("Upload IDEA API evidence", upload_guard, identity="idea-host-upload", artifact=True)
+        require_step("Confirm IDEA host API evidence", full, identity="idea-host-receipt",
+                     shell="bash", env=receipt_env, shell_lines=[
+                         "set -euo pipefail",
+                         'for outcome in "$CONTROLS_OUTCOME" "$CLEANUP_OUTCOME" "$TEST_OUTCOME" "$INVENTORY_OUTCOME" "$UPLOAD_OUTCOME"; do',
+                         'test "$outcome" = success || exit 1',
+                         "done",
+                         '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1',
+                         "for file in idea-home.txt target-evidence.txt api-inventory.json; do",
+                         'test -s "build/reports/hostApiEvidence/idea/$file" || exit 1',
+                         "done",
+                         "echo 'verified=true' >> \"$GITHUB_OUTPUT\"",
+                     ])
+        observed_names = [step.splitlines()[0][6:] for step in release_named_steps(test)
+                          if step.splitlines() and step.splitlines()[0].startswith("name: ")]
+        if [name for name in observed_names if name in names] != names:
+            raise ValueError("IDEA host proof step order differs")
+        # This co-location must not remove either required DataGrip inventory.
+        datagrip = read_jobs(host_workflow)["datagrip-host-api-evidence"]
+        if (release_single_line_scalar(datagrip, "if", 4) is not None
+                or re.search(r"(?m)^    (?:if|continue-on-error):", datagrip)):
+            raise ValueError("independent DataGrip job must execute")
+        for name, command in (
+            ("Check inventory negative controls", "python3 scripts/test_database_host_api_inventory.py"),
+            ("Collect exact DataGrip 2026.2.5 host API evidence", "python3 scripts/datagrip_host_api_evidence.py"),
+            ("Collect exact DataGrip 2026.3 host API evidence", "python3 scripts/datagrip_host_api_evidence.py --release 2026.3"),
+        ):
+            step = release_named_step(datagrip, name)
+            if (release_active_fields(step, 8) != {"run"}
+                    or release_single_line_scalar(step, "run", 8) != command):
+                raise ValueError("DataGrip host proof command or guard differs")
+        gate_step = release_named_step(gate, "Require every merge-gate component to succeed")
+        if release_block_mapping(gate_step, "env", 8).get("IDEA_HOST_VERIFIED") != "${{ needs.test.outputs.idea_host_verified }}":
+            raise ValueError("Merge Gate is missing its Test output binding")
+        gate_lines = release_shell_lines(gate_step)
+        start = 'case "$HOST_API_REQUIRED" in'
+        expected = [
+            start,
+            "true)",
+            'if [ "$DOCS_ONLY" != false ] || [ "$IDEA_HOST_VERIFIED" != true ]; then',
+            'echo "::error::Applicable IDEA Host API evidence is missing or scope is inconsistent."',
+            "failed=1",
+            "fi",
+            ";;",
+            "false)",
+            'if [ -n "$IDEA_HOST_VERIFIED" ]; then',
+            'echo "::error::IDEA Host API receipt is unexpected on this route."',
+            "failed=1",
+            "fi",
+            ";;",
+            "*)",
+            'echo "::error::IDEA Host API evidence applicability is unknown."',
+            "failed=1",
+            ";;",
+            "esac",
+            'require_conditional "Starter E2E" "$STARTER_E2E_REQUIRED" "$STARTER_E2E_RESULT"',
+        ]
+        if (gate_lines.count(start) != 1
+                or gate_lines[gate_lines.index(start):gate_lines.index(start) + len(expected)] != expected
+                or 'require_conditional "Host API Evidence" "$HOST_API_REQUIRED" "$HOST_API_RESULT"' not in gate_lines):
+            raise ValueError("Merge Gate must require applicable IDEA receipt and independent DataGrip")
+    except ValueError as error:
+        raise ValueError(f"IDEA host co-location contract: {error}") from error
+
 
 
 RESOLVER = ".github/workflows/java-lts.yml"
@@ -890,7 +1068,7 @@ def check_dependency_lifecycle(root):
         (".github/workflows/release.yml", ".github/workflows/qodana-scan.yml"),
         (".github/workflows/marketplace-candidate.yml", ".github/workflows/qodana-scan.yml"),
     }
-    if checked_total != 14 or forwarded != expected_forwarded:
+    if checked_total != 13 or forwarded != expected_forwarded:
         raise ValueError("Java lifecycle consumer inventory/forwarding drift")
     for entry, observed, kind in ((java, observed_java, "Java"), (arm, observed_arm, "ARM64")):
         paths = entry.get("source_paths")
@@ -954,6 +1132,8 @@ def main():
         check_qodana_config_authority(args.root)
         check_qodana_release_boundary(args.root)
         check_native_gradle_validation(args.root)
+        check_full_qualification_intent(args.root)
+        check_idea_host_colocation(args.root)
         check_dependency_lifecycle(args.root)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         return fail(str(error))
