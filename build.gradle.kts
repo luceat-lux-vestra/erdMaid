@@ -31,6 +31,7 @@ plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.21"
     id("org.jetbrains.intellij.platform") version "2.20.1"
     id("org.jetbrains.changelog") version "2.5.0"
+    id("org.jetbrains.kotlinx.kover") version "0.9.11" // Code coverage reporting.
 }
 
 val buildTimestampVersion: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yy.MM.dd.HHmmss"))
@@ -363,5 +364,24 @@ tasks {
 
     publishPlugin {
         dependsOn(patchChangelog)
+    }
+}
+
+// Configure Kover coverage reporting (parity with MarkFlow/zMyBatis).
+// Informational only: codecov.yml sets no coverage gate.
+kover {
+    currentProject {
+        instrumentation {
+            // Starter/Driver is an explicit real-IDE acceptance gate. Keep Kover's onCheck report
+            // from pulling the expensive integrationTest task into ordinary check/build execution.
+            disabledForTestTasks.add("integrationTest")
+        }
+    }
+    reports {
+        total {
+            xml {
+                onCheck = true
+            }
+        }
     }
 }
