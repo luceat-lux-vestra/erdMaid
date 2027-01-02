@@ -645,7 +645,7 @@ def self_test() -> None:
                    {"conclusion": None}):
         bad_resolver = json.loads(json.dumps(resolved_jobs))
         bad_resolver["jobs"][1].update(change)
-        reject(lambda: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
+        reject(lambda bad_resolver=bad_resolver: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
     duplicate_resolver = json.loads(json.dumps(resolved_jobs))
     duplicate_resolver["jobs"].append(resolver_job)
     duplicate_resolver["total_count"] += 1
@@ -802,8 +802,16 @@ def self_test() -> None:
         assert result["execution"] == "dispatched"
         assert checks.call_count == 2 and regenerated.call_count == 1
     print("Exact-source CodeQL reuse/dispatch/join/wait negative controls passed")
-    from test_release_codeql_erdmaid_111 import self_test as test_diagnostic
-    test_diagnostic()
+    # Only explicit offline self-tests load the exact sibling test runner.
+    runner = Path(__file__).resolve().with_name("release_codeql_diagnostic_suite.py")
+    require(runner.is_file(), "Missing diagnostic test runner")
+    require(not runner.is_symlink(), "Ambiguous diagnostic test runner")
+    with patch.object(sys, "path", [str(runner.parent), *sys.path]):
+        import release_codeql_diagnostic_suite as diagnostic_runner
+
+        require(Path(str(getattr(diagnostic_runner, "__file__", ""))).resolve() == runner,
+                "Unexpected diagnostic test runner origin")
+        diagnostic_runner.self_test()
 
 
 def main() -> None:

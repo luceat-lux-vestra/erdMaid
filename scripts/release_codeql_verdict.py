@@ -18,18 +18,34 @@ LANGUAGES = {"actions", "java-kotlin"}
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 
 
-def check(directory: Path, language: str, candidate_sha: str) -> dict:
-    if language not in LANGUAGES:
-        raise ValueError("unexpected language")
-    if not COMMIT.fullmatch(candidate_sha):
-        raise ValueError("candidate must be an exact immutable SHA")
+def parse_security_severity(score, rule_id: str) -> float:
+    """Normalize one SARIF severity value without accepting invalid JSON types."""
+    # A JSON boolean is not a numeric CVSS severity, even though
+    # Python's float() would silently coerce it to 0.0 or 1.0.
+    if isinstance(score, bool):
+        raise ValueError(f"unparseable security severity: {rule_id}")
+    try:
+        value = float(score)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"unparseable security severity: {rule_id}") from exc
+    if not math.isfinite(value) or not 0 <= value <= 10:
+        raise ValueError(f"out-of-range security severity: {rule_id}")
+    return value
+
+
+def read_sarif(directory: Path) -> bytes:
+    """Read the single original evidence file; retain its unmodified bytes."""
     files = sorted(directory.rglob("*.sarif"))
     if len(files) != 1:
         raise ValueError(f"expected exactly one SARIF file, got {len(files)}")
     path = files[0]
     if not path.is_file() or not path.stat().st_size:
         raise ValueError("empty or unreadable SARIF")
-    raw = path.read_bytes()
+    return path.read_bytes()
+
+
+def verified_codeql_run(raw: bytes, language: str) -> dict:
+    """Validate SARIF version, run cardinality, producer and category."""
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("version") != "2.1.0":
         raise ValueError("not SARIF version 2.1.0")
@@ -43,6 +59,35 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
     automation_id = run.get("automationDetails", {}).get("id")
     if not isinstance(automation_id, str) or automation_id not in {"/language:" + language, "/language:" + language + "/"}:
         raise ValueError("SARIF category does not match scanned language")
+    return run
+
+
+def extracted_files(invocation, diagnostic, suffixes) -> set[str]:
+    """Collect only valid file-extraction diagnostics for one invocation."""
+    extracted = set()
+    notifications = invocation.get("toolExecutionNotifications")
+    if not isinstance(notifications, list):
+        raise ValueError("CodeQL extraction diagnostics are missing")
+    for note in notifications:
+        if not isinstance(note, dict):
+            raise ValueError("malformed CodeQL extraction diagnostic")
+        if note.get("descriptor", {}).get("id") != diagnostic:
+            continue
+        locations = note.get("locations")
+        if not isinstance(locations, list):
+            raise ValueError("malformed CodeQL extracted-file locations")
+        for location in locations:
+            if not isinstance(location, dict):
+                raise ValueError("malformed CodeQL extraction file location")
+            uri = (location.get("physicalLocation", {})
+                   .get("artifactLocation", {}).get("uri"))
+            if isinstance(uri, str) and uri.endswith(suffixes):
+                extracted.add(uri)
+    return extracted
+
+
+def require_extracted_files(run: dict, language: str) -> None:
+    """Require successful invocations and actual requested-language coverage."""
     invocations = run.get("invocations", [])
     if not isinstance(invocations, list) or len(invocations) == 0 or any(
         not isinstance(x, dict) or x.get("executionSuccessful") is not True for x in invocations
@@ -57,27 +102,13 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
     }[language]
     extracted = set()
     for invocation in invocations:
-        notifications = invocation.get("toolExecutionNotifications")
-        if not isinstance(notifications, list):
-            raise ValueError("CodeQL extraction diagnostics are missing")
-        for note in notifications:
-            if not isinstance(note, dict):
-                raise ValueError("malformed CodeQL extraction diagnostic")
-            if note.get("descriptor", {}).get("id") != diagnostic:
-                continue
-            locations = note.get("locations")
-            if not isinstance(locations, list):
-                raise ValueError("malformed CodeQL extracted-file locations")
-            for location in locations:
-                if not isinstance(location, dict):
-                    raise ValueError("malformed CodeQL extraction file location")
-                uri = (location.get("physicalLocation", {})
-                       .get("artifactLocation", {}).get("uri"))
-                if isinstance(uri, str) and uri.endswith(suffixes):
-                    extracted.add(uri)
+        extracted.update(extracted_files(invocation, diagnostic, suffixes))
     if not extracted:
         raise ValueError(f"no verified {language} files extracted by CodeQL")
 
+
+def verified_query_rules(run: dict, language: str):
+    """Return the unique expected query pack's rules and exact index map."""
     # CodeQL SARIF puts query rules in tool.extensions[].rules, not in
     # tool.driver.rules. A clean scan may contain zero results and no driver rules.
     tool = run.get("tool", {})
@@ -105,52 +136,70 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
         if rule["id"] in by_id:
             raise ValueError("duplicate CodeQL rule ID")
         by_id[rule["id"]] = (index, rule)
+    return component_index, rules, by_id
+
+
+def verified_result_rule(result, component_index, by_id):
+    """Bind an individual result to the verified query-pack rule identity."""
+    if not isinstance(result, dict) or not isinstance(result.get("ruleId"), str):
+        raise ValueError("result missing rule ID")
+    rule_id = result["ruleId"]
+    entry = by_id.get(rule_id)
+    if entry is None:
+        raise ValueError(f"result references unknown rule: {rule_id}")
+    rule_index, rule = entry
+    reference = result.get("rule")
+    if not isinstance(reference, dict) or reference.get("id") != rule_id:
+        raise ValueError(f"result has invalid SARIF rule reference: {rule_id}")
+    tool_component = reference.get("toolComponent")
+    if (not isinstance(tool_component, dict)
+            or tool_component.get("index") != component_index
+            or reference.get("index") != rule_index):
+        raise ValueError(f"result rule reference points outside verified CodeQL query pack: {rule_id}")
+    return rule_id, rule
+
+
+def result_security_scores(result, rule, rule_id):
+    """Collect explicit rule/result scores and require one for security findings."""
+    properties = rule.get("properties", {})
+    if not isinstance(properties, dict):
+        raise ValueError("rule properties are malformed")
+    result_properties = result.get("properties", {})
+    if not isinstance(result_properties, dict):
+        raise ValueError("result properties are malformed")
+    tags = properties.get("tags", [])
+    if not isinstance(tags, list):
+        raise ValueError("rule tags are malformed")
+    security = "security" in tags or any(
+        isinstance(t, str) and (t.startswith("external/cwe/") or t.startswith("cwe/"))
+        for t in tags
+    )
+    # SARIF CodeQL security-severity can be stored at rule level; any explicit
+    # result-level override must also be validated rather than silently ignored.
+    scores = [item["security-severity"] for item in (properties, result_properties)
+              if "security-severity" in item]
+    if security and not scores:
+        raise ValueError(f"security finding has no severity: {rule_id}")
+    return scores
+
+
+def check(directory: Path, language: str, candidate_sha: str) -> dict:
+    if language not in LANGUAGES:
+        raise ValueError("unexpected language")
+    if not COMMIT.fullmatch(candidate_sha):
+        raise ValueError("candidate must be an exact immutable SHA")
+    raw = read_sarif(directory)
+    run = verified_codeql_run(raw, language)
+    require_extracted_files(run, language)
+    component_index, rules, by_id = verified_query_rules(run, language)
     results = run.get("results")
     if not isinstance(results, list):
         raise ValueError("missing or malformed result set")
     high = []
     for result in results:
-        if not isinstance(result, dict) or not isinstance(result.get("ruleId"), str):
-            raise ValueError("result missing rule ID")
-        rule_id = result["ruleId"]
-        entry = by_id.get(rule_id)
-        if entry is None:
-            raise ValueError(f"result references unknown rule: {rule_id}")
-        rule_index, rule = entry
-        reference = result.get("rule")
-        if not isinstance(reference, dict) or reference.get("id") != rule_id:
-            raise ValueError(f"result has invalid SARIF rule reference: {rule_id}")
-        tool_component = reference.get("toolComponent")
-        if (not isinstance(tool_component, dict)
-                or tool_component.get("index") != component_index
-                or reference.get("index") != rule_index):
-            raise ValueError(f"result rule reference points outside verified CodeQL query pack: {rule_id}")
-        properties = rule.get("properties", {})
-        if not isinstance(properties, dict):
-            raise ValueError("rule properties are malformed")
-        result_properties = result.get("properties", {})
-        if not isinstance(result_properties, dict):
-            raise ValueError("result properties are malformed")
-        tags = properties.get("tags", [])
-        if not isinstance(tags, list):
-            raise ValueError("rule tags are malformed")
-        security = "security" in tags or any(
-            isinstance(t, str) and (t.startswith("external/cwe/") or t.startswith("cwe/"))
-            for t in tags
-        )
-        # SARIF CodeQL security-severity can be stored at rule level; any explicit
-        # result-level override must also be validated rather than silently ignored.
-        scores = [item.get("security-severity") for item in (properties, result_properties)
-                  if "security-severity" in item]
-        if security and not scores:
-            raise ValueError(f"security finding has no severity: {rule_id}")
-        for score in scores:
-            try:
-                val = float(score)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"unparseable security severity: {rule_id}") from exc
-            if not math.isfinite(val) or not 0 <= val <= 10:
-                raise ValueError(f"out-of-range security severity: {rule_id}")
+        rule_id, rule = verified_result_rule(result, component_index, by_id)
+        for score in result_security_scores(result, rule, rule_id):
+            val = parse_security_severity(score, rule_id)
             if val >= 7.0:
                 high.append((rule_id, val))
     if high:
@@ -159,6 +208,28 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
     return {"candidate_sha": candidate_sha, "language": language,
             "sarif_sha256": hashlib.sha256(raw).hexdigest(), "results": len(results),
             "rules": len(rules), "high_or_critical": 0}
+
+
+def _probe_fixture_verdict(path: Path, doc, expected_failure, language, current_sha) -> None:
+    """Run one offline fixture, checking both rejection and accepted identity."""
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    try:
+        verdict = check(path.parent, language, current_sha)
+    except (ValueError, TypeError, KeyError) as error:
+        if expected_failure is None or expected_failure not in str(error):
+            raise AssertionError(f"unexpected verdict: {error}") from error
+    else:
+        if expected_failure is not None:
+            raise AssertionError(f"failure not detected: {expected_failure}")
+        expected_fields = {
+            "high_or_critical": 0,
+            "candidate_sha": current_sha,
+            "language": language,
+            "sarif_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        for field, expected in expected_fields.items():
+            if verdict[field] != expected:
+                raise AssertionError(f"unexpected verdict field: {field}")
 
 
 def self_test() -> None:
@@ -190,16 +261,7 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "result.sarif"
         def probe(doc, expected_failure=None, language="java-kotlin", current_sha=sha):
-            path.write_text(json.dumps(doc), encoding="utf-8")
-            try:
-                verdict = check(Path(tmp), language, current_sha)
-            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
-                if expected_failure is None or expected_failure not in str(error):
-                    raise AssertionError(f"unexpected verdict: {error}") from error
-            else:
-                if expected_failure is not None:
-                    raise AssertionError(f"failure not detected: {expected_failure}")
-                assert verdict["high_or_critical"] == 0
+            _probe_fixture_verdict(path, doc, expected_failure, language, current_sha)
 
         probe(fixture())
         # Real CodeQL 2.27.2 clean SARIF has zero driver rules/results but
@@ -214,7 +276,30 @@ def self_test() -> None:
             probe(clean, language=language)
         probe(fixture(score="7.0"), "High/Critical")
         probe(fixture(score="9.8"), "High/Critical")
+        invalid_extraction_and_pack = fixture()
+        invalid_extraction_and_pack["runs"][0]["invocations"] = []
+        invalid_extraction_and_pack["runs"][0]["tool"]["extensions"] = []
+        probe(invalid_extraction_and_pack, "unsuccessful invocation")
+        high_then_malformed = fixture(score="9.8")
+        high_then_malformed["runs"][0]["results"].append({"ruleId": "java/unknown"})
+        probe(high_then_malformed, "result references unknown rule")
         probe(fixture(score=None), "no severity")
+        null_rule_score = fixture()
+        null_rule_score["runs"][0]["tool"]["extensions"][0]["rules"][0]["properties"]["security-severity"] = None
+        probe(null_rule_score, "unparseable security severity")
+        null_result_score = fixture()
+        null_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": None}
+        probe(null_result_score, "unparseable security severity")
+        for score in (5, 5.0, "5.0"):
+            probe(fixture(score=score))
+            numeric_result_score = fixture()
+            numeric_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": score}
+            probe(numeric_result_score)
+        for score in (True, False):
+            probe(fixture(score=score), "unparseable security severity")
+            boolean_result_score = fixture()
+            boolean_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": score}
+            probe(boolean_result_score, "unparseable security severity")
         probe(fixture(score="NaN"), "out-of-range")
         probe(fixture(score="-1"), "out-of-range")
         probe(fixture(score="not-a-number"), "unparseable")
@@ -257,7 +342,8 @@ def self_test() -> None:
         try:
             check(Path(tmp), "java-kotlin", sha)
         except ValueError as error:
-            assert "exactly one" in str(error)
+            if "exactly one" not in str(error):
+                raise AssertionError(f"unexpected missing SARIF verdict: {error}") from error
         else:
             raise AssertionError("missing SARIF accepted")
         print("release CodeQL SARIF negative controls passed")

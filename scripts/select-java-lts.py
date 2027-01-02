@@ -197,8 +197,13 @@ def self_test():
     reject(lambda: latest_patch([], 33, "mac", "aarch64"))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        homes = [root / name for name in ("old-lts", "old-patch", "new-ga", "current")]
-        observed = dict(zip(homes, [(29, 0, 8), (33, 0, 7), (34, 0, 1), required]))
+        observed = {
+            root / "old-lts": (29, 0, 8),
+            root / "old-patch": (33, 0, 7),
+            root / "new-ga": (34, 0, 1),
+            root / "current": required,
+        }
+        homes = list(observed)
         assert select_home(homes, required, observed.get) == homes[-1]
         reject(lambda: select_home(homes[:-1], required, observed.get))
     print("Latest-LTS local JDK selection and fail-closed negative controls: PASS")
