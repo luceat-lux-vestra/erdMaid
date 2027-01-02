@@ -19,6 +19,7 @@
         ".github/workflows/qodana-full.yml",
         ".github/workflows/qodana-scan.yml",
         ".github/workflows/release.yml",
+        ".github/workflows/sonar-scope-preflight.yml",
         ".github/workflows/starter-e2e-dispatch.yml",
         ".github/workflows/starter-e2e.yml"
       ],
@@ -105,6 +106,18 @@
         "evidence": "Official JetBrains build-number-ranges table; build.gradle.kts sinceBuild=262 and actual verifier targets; PR266 exact CI host/Starter gates.",
         "trigger": "Supported IDE baseline, upstream Java target, security evidence or review deadline changes."
       }
+    },
+    {
+      "id": "sonar-scanner-gradle",
+      "source": "gradle/sonar-analysis.init.gradle",
+      "source_paths": [
+        "gradle/sonar-analysis.init.gradle"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://plugins.gradle.org/plugin/org.sonarqube",
+      "mechanism": "Exact released SonarSource Gradle plugin pin, used only by the opt-in scope/analysis init script. No product-build or release dependency; update through ordinary reviewed compatibility PR.",
+      "owner": "luceat-lux-vestra/erdMaid#263",
+      "validation": "Native Gradle/JDK scanner scope preflight, preserved product build and test classification; actual Sonar project analysis only after separately authorized credential and analysis-method cutover."
     }
   ]
 }

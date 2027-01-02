@@ -1,0 +1,64 @@
+// Deliberately opt-in: ordinary product and release Gradle invocations never load this plugin.
+initscript {
+    repositories { gradlePluginPortal(); mavenCentral() }
+    dependencies { classpath 'org.sonarqube:org.sonarqube.gradle.plugin:7.6.0.18749' }
+}
+
+gradle.beforeProject { project ->
+    if (project != project.rootProject) return
+    project.apply plugin: org.sonarqube.gradle.SonarQubePlugin
+    project.afterEvaluate {
+        project.extensions.getByName('sonar').properties {
+            property 'sonar.organization', 'luceat-lux-vestra'
+            property 'sonar.projectKey', 'luceat-lux-vestra_erdMaid'
+            property 'sonar.sourceEncoding', 'UTF-8'
+            // Preserve production and test roots from the ordinary JVM scanner; add maintained
+            // build/CI scripts and workflow YAML without treating synthetic fixtures as source.
+            property 'sonar.sources', 'src/main,scripts,.github/scripts,.github/workflows,.github/actionlint.yaml,.github/dependabot.yml,build.gradle.kts,settings.gradle.kts,qodana.yml,codecov.yml'
+            property 'sonar.tests', 'src/test,src/integrationTest/kotlin,scripts'
+            property 'sonar.exclusions', 'scripts/test*.py,scripts/*.test.cjs'
+            property 'sonar.test.inclusions', 'src/test/**,src/integrationTest/kotlin/**,scripts/test*.py,scripts/*.test.cjs'
+            property 'sonar.coverage.jacoco.xmlReportPaths', 'build/reports/kover/report.xml'
+            // The custom Starter/Driver source set is analyzed as test code, not counted as
+            // production coverage. Its compilation is required, but no IDE is launched here.
+            def main = project.sourceSets.getByName('main')
+            def unit = project.sourceSets.getByName('test')
+            def integration = project.sourceSets.getByName('integrationTest')
+            def binaries = project.files(unit.output.classesDirs, integration.output.classesDirs)
+                .files.findAll { it.isDirectory() }
+            property 'sonar.java.test.binaries', binaries.collect { it.absolutePath }.join(',')
+            def libraries = project.files(unit.compileClasspath, integration.compileClasspath, main.output)
+                .files.findAll { it.exists() }
+            property 'sonar.java.test.libraries', libraries.collect { it.absolutePath }.join(',')
+        }
+        project.tasks.register('sonarScopePlan') {
+            group = 'verification'
+            description = 'Inspect the real Gradle scanner analysis scope without submitting an analysis.'
+            // Order only the already-requested native checks; do not add or rerun builds.
+            mustRunAfter(project.tasks.named('check'), project.tasks.named('compileIntegrationTestKotlin'))
+            doLast {
+                def scanner = project.tasks.named('sonar').get()
+                def properties = scanner.getProperties().get()
+                if (properties.containsKey('sonar.token') || System.getenv('SONAR_TOKEN')) {
+                    throw new GradleException('Do not provide SONAR_TOKEN to a scope-only preflight.')
+                }
+                // Never emit the complete scanner property map or a credential value.
+                ['sonar.organization', 'sonar.projectKey', 'sonar.sources', 'sonar.tests',
+                 'sonar.exclusions', 'sonar.test.inclusions', 'sonar.coverage.jacoco.xmlReportPaths'].each { key ->
+                    println "SONAR_SCOPE ${key}=${properties.get(key)}"
+                }
+                ['sonar.java.binaries', 'sonar.java.test.binaries', 'sonar.java.test.libraries'].each { key ->
+                    def paths = (properties.get(key) ?: '').split(',').findAll { !it.isEmpty() }
+                    if (paths.isEmpty()) throw new GradleException("Missing analysis input: ${key}")
+                    println "SONAR_SCOPE ${key}.count=${paths.size()}"
+                }
+                def coverageReport = project.file('build/reports/kover/report.xml')
+                if (!coverageReport.isFile() || coverageReport.length() == 0) {
+                    throw new GradleException('Missing or empty Kover report after native checks.')
+                }
+                println 'SONAR_SCOPE coverage_report_present=true'
+                println 'SONAR_SCOPE upload=false'
+            }
+        }
+    }
+}
