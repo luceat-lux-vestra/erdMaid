@@ -802,8 +802,12 @@ def self_test() -> None:
         assert result["execution"] == "dispatched"
         assert checks.call_count == 2 and regenerated.call_count == 1
     print("Exact-source CodeQL reuse/dispatch/join/wait negative controls passed")
-    from test_release_codeql_erdmaid_111 import self_test as test_diagnostic
-    test_diagnostic()
+    # Run the existing diagnostic test suite in its own process, rather than
+    # importing a test module which in turn imports this production gate.
+    test_env = os.environ.copy()
+    test_env.pop(PRIVATE_PROOF_ENV, None)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("test_release_codeql_erdmaid_111.py"))],
+                   check=True, env=test_env)
 
 
 def main() -> None:

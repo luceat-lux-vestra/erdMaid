@@ -140,12 +140,14 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
         )
         # SARIF CodeQL security-severity can be stored at rule level; any explicit
         # result-level override must also be validated rather than silently ignored.
-        scores = [item.get("security-severity") for item in (properties, result_properties)
+        scores = [item["security-severity"] for item in (properties, result_properties)
                   if "security-severity" in item]
         if security and not scores:
             raise ValueError(f"security finding has no severity: {rule_id}")
         for score in scores:
             try:
+                if score is None:
+                    raise TypeError("security severity cannot be null")
                 val = float(score)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"unparseable security severity: {rule_id}") from exc
@@ -215,6 +217,12 @@ def self_test() -> None:
         probe(fixture(score="7.0"), "High/Critical")
         probe(fixture(score="9.8"), "High/Critical")
         probe(fixture(score=None), "no severity")
+        null_rule_score = fixture()
+        null_rule_score["runs"][0]["tool"]["extensions"][0]["rules"][0]["properties"]["security-severity"] = None
+        probe(null_rule_score, "unparseable security severity")
+        null_result_score = fixture()
+        null_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": None}
+        probe(null_result_score, "unparseable security severity")
         probe(fixture(score="NaN"), "out-of-range")
         probe(fixture(score="-1"), "out-of-range")
         probe(fixture(score="not-a-number"), "unparseable")

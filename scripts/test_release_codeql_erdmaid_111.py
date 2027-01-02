@@ -190,9 +190,17 @@ class ScopedDiagnosticTest(unittest.TestCase):
             return responses[endpoint]
 
         for after in (cutoff, cutoff + timedelta(seconds=1)):
-            with self.subTest(after=after), self.assertRaisesRegex(ValueError, "insufficient approval window"):
-                times = iter((cutoff - timedelta(seconds=1), after))
-                alternative.check_publication_approval(self.record, gh, lambda times=times: next(times))
+            with self.subTest(after=after):
+                clock_values = [cutoff - timedelta(seconds=1), after]
+
+                def read_clock(values=clock_values):
+                    if not values:
+                        raise AssertionError("unexpected extra approval clock read")
+                    return values.pop(0)
+
+                with self.assertRaisesRegex(ValueError, "insufficient approval window"):
+                    alternative.check_publication_approval(self.record, gh, read_clock)
+                self.assertFalse(clock_values, "both approval clock readings must be consumed")
         self.assertEqual(endpoints, list(responses) * 2)
 
     def test_wrong_edited_expired_or_ambiguous_owner_approval(self):

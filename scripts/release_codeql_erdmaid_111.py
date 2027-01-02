@@ -178,8 +178,8 @@ def verify_local(evidence: Path, git) -> dict:
 
 def verify_private_bundle(encoded: str | None, git) -> dict:
     """Use the approved original bytes without accepting a path or printing proof."""
-    require(isinstance(encoded, str) and len(encoded) == PRIVATE_PROOF_BASE64_SIZE,
-            "missing or malformed private proof transport")
+    if not isinstance(encoded, str) or len(encoded) != PRIVATE_PROOF_BASE64_SIZE:
+        raise ValueError(f"erdMaid {TAG} local diagnostic: missing or malformed private proof transport")
     try:
         raw = base64.b64decode(encoded, validate=True)
     except ValueError:
