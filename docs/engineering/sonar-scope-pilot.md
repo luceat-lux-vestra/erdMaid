@@ -25,8 +25,9 @@ this preflight is advisory, not release/publication evidence.
 
 The task inspects the real scanner's property provider, requires nonempty JVM
 class/test inputs, and emits selected scope properties only. It does not execute
-`sonar` or supply any `SONAR_TOKEN`. The hosted workflow additionally asserts the
-existing Kover report. Compiling integration tests does not execute their IDE
+`sonar` or supply any `SONAR_TOKEN`. The scope task is ordered after the requested
+native checks and integration compilation and requires their nonempty Kover
+report; the hosted workflow additionally verifies the report at completion. Compiling integration tests does not execute their IDE
 processes, which remain owned by the existing independent Starter route.
 
 ## Later cutover (not part of this pilot)

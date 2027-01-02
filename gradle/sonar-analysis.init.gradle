@@ -34,6 +34,8 @@ gradle.beforeProject { project ->
         project.tasks.register('sonarScopePlan') {
             group = 'verification'
             description = 'Inspect the real Gradle scanner analysis scope without submitting an analysis.'
+            // Order only the already-requested native checks; do not add or rerun builds.
+            mustRunAfter(project.tasks.named('check'), project.tasks.named('compileIntegrationTestKotlin'))
             doLast {
                 def scanner = project.tasks.named('sonar').get()
                 def properties = scanner.getProperties().get()
@@ -50,7 +52,11 @@ gradle.beforeProject { project ->
                     if (paths.isEmpty()) throw new GradleException("Missing analysis input: ${key}")
                     println "SONAR_SCOPE ${key}.count=${paths.size()}"
                 }
-                println "SONAR_SCOPE coverage_report_present=${project.file('build/reports/kover/report.xml').isFile()}"
+                def coverageReport = project.file('build/reports/kover/report.xml')
+                if (!coverageReport.isFile() || coverageReport.length() == 0) {
+                    throw new GradleException('Missing or empty Kover report after native checks.')
+                }
+                println 'SONAR_SCOPE coverage_report_present=true'
                 println 'SONAR_SCOPE upload=false'
             }
         }
