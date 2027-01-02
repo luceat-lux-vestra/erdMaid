@@ -17,10 +17,12 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import release_codeql_erdmaid_111 as alternative
 import release_codeql_gate as gate
+import release_codeql_diagnostic_suite as suite_runner
 
 
 class ScopedDiagnosticTest(unittest.TestCase):
@@ -49,6 +51,66 @@ class ScopedDiagnosticTest(unittest.TestCase):
                 return self.new_comment
             raise AssertionError(endpoint)
         alternative.verify_approval(self.record, self.repo, gh, self.now)
+
+    def test_diagnostic_suite_rejects_empty_and_failed_results(self):
+        with self.assertRaisesRegex(ValueError, "suite is empty"):
+            suite_runner.run_suite(unittest.TestSuite())
+
+        def fail():
+            self.fail("synthetic diagnostic fixture failure")
+
+        def error():
+            raise RuntimeError("synthetic diagnostic fixture error")
+
+        for case in (fail, error):
+            with self.subTest(case=case.__name__), contextlib.redirect_stderr(io.StringIO()):
+                suite = unittest.TestSuite([unittest.FunctionTestCase(case)])
+                with self.assertRaisesRegex(ValueError, "negative controls failed"):
+                    suite_runner.run_suite(suite)
+
+    def test_diagnostic_suite_runs_without_private_proof_environment(self):
+        key = alternative.PRIVATE_PROOF_ENV
+        marker = "synthetic-private-proof-marker"
+
+        def check_environment():
+            self.assertNotIn(key, os.environ)
+
+        suite = unittest.TestSuite([unittest.FunctionTestCase(check_environment)])
+        with patch.dict(os.environ, {key: marker}), contextlib.redirect_stderr(io.StringIO()):
+            suite_runner.run_suite(suite)
+            self.assertEqual(os.environ[key], marker)
+
+    def test_diagnostic_suite_rejects_cached_foreign_module_before_loading(self):
+        for name in (suite_runner.GATE_MODULE, suite_runner.FIXTURE_MODULE):
+            foreign = ModuleType(name)
+            foreign.__file__ = "/untrusted/foreign-diagnostic.py"
+            with self.subTest(module=name), patch.dict(sys.modules, {name: foreign}), \
+                 patch.object(unittest.TestLoader, "loadTestsFromName") as load:
+                with self.assertRaisesRegex(ValueError, "Unexpected diagnostic module origin"):
+                    suite_runner.self_test()
+                load.assert_not_called()
+
+    def test_gate_self_test_rejects_foreign_runner_before_execution(self):
+        foreign = ModuleType("release_codeql_diagnostic_suite")
+        foreign.__file__ = "/untrusted/foreign-runner.py"
+
+        def unexpected():
+            self.fail("foreign diagnostic runner must not execute")
+
+        foreign.__dict__["self_test"] = unexpected
+        with patch.dict(sys.modules, {foreign.__name__: foreign}), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "Unexpected diagnostic test runner origin"):
+                gate.self_test()
+
+    def test_diagnostic_suite_rejects_loader_error(self):
+        def failed_load(loader, _name):
+            loader.errors.append("synthetic fixture load failure")
+            return unittest.TestSuite()
+
+        with patch.object(unittest.TestLoader, "loadTestsFromName", autospec=True,
+                          side_effect=failed_load):
+            with self.assertRaisesRegex(ValueError, "suite could not be loaded"):
+                suite_runner.self_test()
 
     def test_exact_owner_and_bound_statement(self):
         self.check_approval()
@@ -590,8 +652,7 @@ class ScopedDiagnosticTest(unittest.TestCase):
 
 def self_test():
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ScopedDiagnosticTest)
-    if not unittest.TextTestRunner().run(suite).wasSuccessful():
-        raise ValueError("one-release CodeQL diagnostic negative controls failed")
+    suite_runner.run_suite(suite)
 
 
 if __name__ == "__main__":

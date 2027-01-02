@@ -802,12 +802,16 @@ def self_test() -> None:
         assert result["execution"] == "dispatched"
         assert checks.call_count == 2 and regenerated.call_count == 1
     print("Exact-source CodeQL reuse/dispatch/join/wait negative controls passed")
-    # Run the existing diagnostic test suite in its own process, rather than
-    # importing a test module which in turn imports this production gate.
-    test_env = os.environ.copy()
-    test_env.pop(PRIVATE_PROOF_ENV, None)
-    subprocess.run([sys.executable, str(Path(__file__).with_name("test_release_codeql_erdmaid_111.py"))],
-                   check=True, env=test_env)
+    # Only explicit offline self-tests load the exact sibling test runner.
+    runner = Path(__file__).resolve().with_name("release_codeql_diagnostic_suite.py")
+    require(runner.is_file(), "Missing diagnostic test runner")
+    require(not runner.is_symlink(), "Ambiguous diagnostic test runner")
+    with patch.object(sys, "path", [str(runner.parent), *sys.path]):
+        import release_codeql_diagnostic_suite as diagnostic_runner
+
+        require(Path(str(getattr(diagnostic_runner, "__file__", ""))).resolve() == runner,
+                "Unexpected diagnostic test runner origin")
+        diagnostic_runner.self_test()
 
 
 def main() -> None:
