@@ -145,6 +145,10 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
         if security and not scores:
             raise ValueError(f"security finding has no severity: {rule_id}")
         for score in scores:
+            # A JSON boolean is not a numeric CVSS severity, even though
+            # Python's float() would silently coerce it to 0.0 or 1.0.
+            if isinstance(score, bool):
+                raise ValueError(f"unparseable security severity: {rule_id}")
             try:
                 val = float(score)
             except (TypeError, ValueError) as exc:
@@ -221,6 +225,16 @@ def self_test() -> None:
         null_result_score = fixture()
         null_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": None}
         probe(null_result_score, "unparseable security severity")
+        for score in (5, 5.0, "5.0"):
+            probe(fixture(score=score))
+            numeric_result_score = fixture()
+            numeric_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": score}
+            probe(numeric_result_score)
+        for score in (True, False):
+            probe(fixture(score=score), "unparseable security severity")
+            boolean_result_score = fixture()
+            boolean_result_score["runs"][0]["results"][0]["properties"] = {"security-severity": score}
+            probe(boolean_result_score, "unparseable security severity")
         probe(fixture(score="NaN"), "out-of-range")
         probe(fixture(score="-1"), "out-of-range")
         probe(fixture(score="not-a-number"), "unparseable")

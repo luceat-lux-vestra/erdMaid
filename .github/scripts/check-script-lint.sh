@@ -88,7 +88,17 @@ status=0
 if ! "$ruff" check --isolated --no-cache --ignore-noqa --select E4,E7,E9,F,B --output-format concise -- "${python_files[@]}"; then
   status=1
 fi
-if ! "$oxlint" -D correctness --deny-warnings --no-ignore --disable-nested-config --format json -- "${javascript_files[@]}"; then
+# Pin the local JavaScript profile as well as the binary; repository config
+# cannot change the Node environment or the suppression-directive audit.
+printf '%s\n' '{"env":{"node":true},"options":{"respectEslintDisableDirectives":true}}' > "$scratch/oxlint-policy.json"
+oxlint_args=(--config "$scratch/oxlint-policy.json" --deny-warnings --no-ignore --disable-nested-config --format json)
+if ! "$oxlint" "${oxlint_args[@]}" -D correctness -D no-undef -- "${javascript_files[@]}"; then
+  status=1
+fi
+# The normal correctness check must pass above. A separate zero-rule parser
+# audit makes every actual suppression directive unused, including directives
+# that would hide errors from the normal check. String literals are not comments.
+if ! "$oxlint" "${oxlint_args[@]}" -A all -A nursery --report-unused-disable-directives-severity=error -- "${javascript_files[@]}"; then
   status=1
 fi
 # CI requests additive offline regression controls using the archives already

@@ -100,8 +100,10 @@ js_hidden='.github/scripts/fixture with spaces.cjs'
 js_plain='src dir/control.mjs'
 printf 'value = 1\n' > "$fixture/$python_hidden"
 printf 'value = 2\n' > "$fixture/$python_plain"
-printf 'module.exports = 1;\n' > "$fixture/$js_hidden"
-printf 'export const value = 2;\n' > "$fixture/$js_plain"
+# A quoted spelling is not a directive; the real JavaScript parser must
+# distinguish it from a suppression comment rather than matching raw text.
+printf 'module.exports = "/* eslint-disable no-unreachable */";\n' > "$fixture/$js_hidden"
+printf 'export const value = "/* oxlint-disable no-unreachable */";\n' > "$fixture/$js_plain"
 # Untracked invalid files must not be swept up by a directory-based scan.
 printf 'broken = nonexistent_name\n' > "$fixture/untracked.py"
 printf 'const broken = 1; const broken = 2;\n' > "$fixture/untracked.mjs"
@@ -147,6 +149,38 @@ require_log valid 'SCRIPT_LINT_SCOPE python=2 javascript=2'
 test "$(wc -l < "$scratch/valid.curl" | tr -d ' ')" = 2
 test "$(wc -l < "$scratch/valid.tar" | tr -d ' ')" = 2
 
+# R5 did not enable no-undef in the correctness category; an undefined name
+# must fail without relying on syntax errors or unrelated diagnostics.
+printf 'export const value = missing_js_fixture_name;\n' > "$fixture/$js_plain"
+printf 'module.exports = missing_cjs_fixture_name;\n' > "$fixture/$js_hidden"
+run_fixture js-undefined 1 none false
+require_log js-undefined "$js_plain"
+require_log js-undefined "$js_hidden"
+require_log js-undefined 'eslint(no-undef)'
+require_log js-undefined 'missing_js_fixture_name'
+require_log js-undefined 'missing_cjs_fixture_name'
+
+# Used directives must fail even when the normal correctness scan sees no
+# errors. Exercise both supported aliases and file/line/next-line forms.
+# An unrelated root config must not change the explicit checked profile.
+printf '%s\n' '{"options":{"respectEslintDisableDirectives":false}}' > "$fixture/.oxlintrc.json"
+printf '/* eslint-disable no-unreachable */\nexport function f() { return 1; return 2; }\n' > "$fixture/$js_plain"
+printf 'function f() { return 1; return 2; } // oxlint-disable-line no-unreachable\nmodule.exports = f;\n' > "$fixture/$js_hidden"
+run_fixture js-directives 1 none false
+require_log js-directives 'Unused eslint-disable directive'
+require_log js-directives 'Unused oxlint-disable directive'
+require_log js-directives "$js_plain"
+require_log js-directives "$js_hidden"
+printf '/* oxlint-disable */\nexport function f() { return 1; return 2; }\n/* oxlint-enable */\n' > "$fixture/$js_plain"
+printf 'function f() {\n  return 1;\n  // eslint-disable-next-line no-unreachable\n  return 2;\n}\nmodule.exports = f;\n' > "$fixture/$js_hidden"
+run_fixture js-directives-paired 1 none false
+require_log js-directives-paired 'Unused eslint-disable directive'
+require_log js-directives-paired 'Unused oxlint-disable directive'
+require_log js-directives-paired "$js_plain"
+require_log js-directives-paired "$js_hidden"
+printf 'export const value = 2;\n' > "$fixture/$js_plain"
+rm -- "$fixture/.oxlintrc.json"
+
 # Both actual pinned analyzers must report a tracked, whitespace-containing
 # hidden file even when Ruff fails and the Python defect has a noqa comment.
 printf 'bad = missing_fixture_name # noqa: F821\n' > "$fixture/$python_hidden"
@@ -176,4 +210,4 @@ run_fixture unsupported 1 none true
 require_log unsupported 'Unsupported script lint platform'
 test ! -s "$scratch/unsupported.curl"
 test ! -s "$scratch/unsupported.tar"
-echo 'SCRIPT_LINT_REGRESSION_PASS isolated Git environment; valid tracked scope; ignored noqa; both language failures; both checksum failures; unsupported platform'
+echo 'SCRIPT_LINT_REGRESSION_PASS isolated Git environment; valid tracked scope; ignored noqa; JavaScript undefined names and rejected suppression directives; both language failures; both checksum failures; unsupported platform'
