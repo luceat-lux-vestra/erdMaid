@@ -198,7 +198,7 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         homes = [root / name for name in ("old-lts", "old-patch", "new-ga", "current")]
-        observed = dict(zip(homes, [(29, 0, 8), (33, 0, 7), (34, 0, 1), required]))
+        observed = dict(zip(homes, [(29, 0, 8), (33, 0, 7), (34, 0, 1), required], strict=True))
         assert select_home(homes, required, observed.get) == homes[-1]
         reject(lambda: select_home(homes[:-1], required, observed.get))
     print("Latest-LTS local JDK selection and fail-closed negative controls: PASS")

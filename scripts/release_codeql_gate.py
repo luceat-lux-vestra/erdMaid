@@ -645,7 +645,7 @@ def self_test() -> None:
                    {"conclusion": None}):
         bad_resolver = json.loads(json.dumps(resolved_jobs))
         bad_resolver["jobs"][1].update(change)
-        reject(lambda: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
+        reject(lambda bad_resolver=bad_resolver: verify_jobs(bad_resolver, sha, True), "Java LTS resolver")
     duplicate_resolver = json.loads(json.dumps(resolved_jobs))
     duplicate_resolver["jobs"].append(resolver_job)
     duplicate_resolver["total_count"] += 1

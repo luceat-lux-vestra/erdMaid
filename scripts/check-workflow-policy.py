@@ -402,7 +402,7 @@ def check_publisher_step_contract(publisher, contract):
     steps = release_named_steps(body)
     if not steps or len(steps) != len(contract):
         raise ValueError(diagnostic)
-    for step, (name, fields, condition, identity, action) in zip(steps, contract):
+    for step, (name, fields, condition, identity, action) in zip(steps, contract, strict=True):
         if (step.splitlines()[0] != name
                 or release_active_fields(step, 8) != fields
                 or release_single_line_scalar(step, "if", 8) != condition

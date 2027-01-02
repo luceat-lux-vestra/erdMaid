@@ -137,7 +137,7 @@ class MarketplaceReleaseTest(unittest.TestCase):
             # The oracle is independently fixed by the mandatory contract.
             for cancelled, *values in itertools.product((False, True), *([statuses] * len(names))):
                 with self.subTest(job=job, cancelled=cancelled, values=values):
-                    results = dict(zip(names, values))
+                    results = dict(zip(names, values, strict=True))
                     observed = self.evaluate_release_condition(condition, results, cancelled)
                     expected = not cancelled and all(results[key] == "success" for key in mandatory)
                     self.assertEqual(observed, expected)

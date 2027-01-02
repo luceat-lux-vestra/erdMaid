@@ -105,6 +105,38 @@
         "evidence": "Official JetBrains build-number-ranges table; build.gradle.kts sinceBuild=262 and actual verifier targets; PR266 exact CI host/Starter gates.",
         "trigger": "Supported IDE baseline, upstream Java target, security evidence or review deadline changes."
       }
+    },
+    {
+      "id": "ruff-script-lint",
+      "source": ".github/scripts/check-script-lint.sh",
+      "source_paths": [
+        ".github/scripts/check-script-lint.sh",
+        ".github/workflows/build.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://github.com/astral-sh/ruff/releases",
+      "mechanism": "Exact released Ruff version with SHA-256-pinned supported platform binaries; update both version and release digests through a reviewed PR. No install scripts or global runner mutation.",
+      "owner": "luceat-lux-vestra/erdMaid#263",
+      "validation": "Native Workflow Static Analysis and local same-entrypoint lint of every tracked Python and JS-family source; representative deliberate defect rejection before adoption/update.",
+      "provenance": {
+        "version": "0.17.8"
+      }
+    },
+    {
+      "id": "oxlint-script-lint",
+      "source": ".github/scripts/check-script-lint.sh",
+      "source_paths": [
+        ".github/scripts/check-script-lint.sh",
+        ".github/workflows/build.yml"
+      ],
+      "strategy": "UPDATE_PR",
+      "authority": "https://github.com/oxc-project/oxc/releases",
+      "mechanism": "Exact released Oxlint version with SHA-256-pinned supported platform binaries; update both version and release digests through a reviewed PR. No install scripts or global runner mutation.",
+      "owner": "luceat-lux-vestra/erdMaid#263",
+      "validation": "Native Workflow Static Analysis and local same-entrypoint lint of every tracked Python and JS-family source; representative deliberate defect rejection before adoption/update.",
+      "provenance": {
+        "version": "1.100.0"
+      }
     }
   ]
 }
