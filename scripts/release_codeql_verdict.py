@@ -215,7 +215,7 @@ def _probe_fixture_verdict(path: Path, doc, expected_failure, language, current_
     path.write_text(json.dumps(doc), encoding="utf-8")
     try:
         verdict = check(path.parent, language, current_sha)
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+    except (ValueError, TypeError, KeyError) as error:
         if expected_failure is None or expected_failure not in str(error):
             raise AssertionError(f"unexpected verdict: {error}") from error
     else:
