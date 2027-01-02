@@ -2,6 +2,17 @@
 # Check every tracked Python and JavaScript source with checksum-pinned local linters.
 set -euo pipefail
 umask 077
+self_test=false
+case "$#" in
+  0) ;;
+  1)
+    if [[ "$1" != --self-test ]]; then
+      echo 'Usage: check-script-lint.sh [--self-test]' >&2; exit 1
+    fi
+    self_test=true
+    ;;
+  *) echo 'Usage: check-script-lint.sh [--self-test]' >&2; exit 1 ;;
+esac
 cd "$(git rev-parse --show-toplevel)"
 
 ruff_version=0.17.8
@@ -51,9 +62,11 @@ fetch_verified() {
   python3 - "$archive" "$expected" <<'PY'
 import hashlib
 import sys
+digest = hashlib.sha256()
 with open(sys.argv[1], "rb") as archive:
-    observed = hashlib.file_digest(archive, "sha256").hexdigest()
-if observed != sys.argv[2]:
+    while chunk := archive.read(1024 * 1024):
+        digest.update(chunk)
+if digest.hexdigest() != sys.argv[2]:
     raise SystemExit("Script linter archive failed pinned SHA-256 verification")
 PY
 }
@@ -72,10 +85,17 @@ oxlint="$scratch/oxlint-$triplet"
 
 # Report both languages in one run; either failure fails native CI. No fixes/scoping exclusions.
 status=0
-if ! "$ruff" check --isolated --no-cache --select E4,E7,E9,F,B --output-format concise -- "${python_files[@]}"; then
+if ! "$ruff" check --isolated --no-cache --ignore-noqa --select E4,E7,E9,F,B --output-format concise -- "${python_files[@]}"; then
   status=1
 fi
 if ! "$oxlint" -D correctness --deny-warnings --no-ignore --disable-nested-config --format json -- "${javascript_files[@]}"; then
   status=1
+fi
+# CI requests additive offline regression controls using the archives already
+# downloaded and verified above. The normal lint result cannot be bypassed.
+if [[ "$self_test" == true ]]; then
+  if ! bash .github/scripts/test-script-lint.sh "$scratch/ruff.tar.gz" "$scratch/oxlint.tar.gz"; then
+    status=1
+  fi
 fi
 exit "$status"

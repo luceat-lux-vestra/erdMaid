@@ -547,7 +547,7 @@ jobs:
           python3 scripts/check-actionlint-semantics.py ./actionlint
 
       - name: Check tracked Python and JavaScript correctness
-        run: bash .github/scripts/check-script-lint.sh
+        run: bash .github/scripts/check-script-lint.sh --self-test
 
       - name: Check required workflow contexts
         run: python3 scripts/check-workflow-policy.py
