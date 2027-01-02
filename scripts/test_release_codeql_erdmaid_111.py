@@ -98,19 +98,23 @@ class ScopedDiagnosticTest(unittest.TestCase):
             self.fail("foreign diagnostic runner must not execute")
 
         foreign.__dict__["self_test"] = unexpected
-        with patch.dict(sys.modules, {foreign.__name__: foreign}), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, "Unexpected diagnostic test runner origin"):
-                gate.self_test()
+        with (
+            patch.dict(sys.modules, {foreign.__name__: foreign}),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "Unexpected diagnostic test runner origin"),
+        ):
+            gate.self_test()
 
     def test_diagnostic_suite_rejects_loader_error(self):
         def failed_load(loader, _name):
             loader.errors.append("synthetic fixture load failure")
             return unittest.TestSuite()
 
-        with patch.object(unittest.TestLoader, "loadTestsFromName", autospec=True,
-                          side_effect=failed_load):
-            with self.assertRaisesRegex(ValueError, "suite could not be loaded"):
-                suite_runner.self_test()
+        with (
+            patch.object(unittest.TestLoader, "loadTestsFromName", autospec=True, side_effect=failed_load),
+            self.assertRaisesRegex(ValueError, "suite could not be loaded"),
+        ):
+            suite_runner.self_test()
 
     def test_exact_owner_and_bound_statement(self):
         self.check_approval()
