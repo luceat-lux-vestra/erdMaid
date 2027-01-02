@@ -248,10 +248,15 @@ def self_test() -> None:
             else:
                 if expected_failure is not None:
                     raise AssertionError(f"failure not detected: {expected_failure}")
-                assert verdict["high_or_critical"] == 0
-                assert verdict["candidate_sha"] == current_sha
-                assert verdict["language"] == language
-                assert verdict["sarif_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+                expected_fields = {
+                    "high_or_critical": 0,
+                    "candidate_sha": current_sha,
+                    "language": language,
+                    "sarif_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                }
+                for field, expected in expected_fields.items():
+                    if verdict[field] != expected:
+                        raise AssertionError(f"unexpected verdict field: {field}")
 
         probe(fixture())
         # Real CodeQL 2.27.2 clean SARIF has zero driver rules/results but
@@ -332,7 +337,8 @@ def self_test() -> None:
         try:
             check(Path(tmp), "java-kotlin", sha)
         except ValueError as error:
-            assert "exactly one" in str(error)
+            if "exactly one" not in str(error):
+                raise AssertionError(f"unexpected missing SARIF verdict: {error}") from error
         else:
             raise AssertionError("missing SARIF accepted")
         print("release CodeQL SARIF negative controls passed")
