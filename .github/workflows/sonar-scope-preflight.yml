@@ -1,0 +1,65 @@
+# Scope-only migration pilot. NO SONAR_TOKEN, NO upload, NO change to the existing
+# automatic SonarCloud analysis, Merge Gate, security, or release workflows.
+name: Sonar Scope Preflight
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/sonar-scope-preflight.yml'
+      - 'gradle/sonar-analysis.init.gradle'
+      - '.github/dependency-update-policy.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
+  scope:
+    name: Sonar scope and JVM input preflight (no upload)
+    needs: [java-lts]
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          check-latest: true
+          java-version: ${{ needs.java-lts.outputs.major }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+          cache-disabled: ${{ startsWith(github.head_ref, 'dependabot/') }}
+
+      - name: Test and validate scanner scope locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Coverage is produced by the existing native check; integration harness is
+          # compiled, not executed. This calls the scanner property provider, not sonar.
+          ./gradlew --no-daemon -I gradle/sonar-analysis.init.gradle \
+            check compileIntegrationTestKotlin sonarScopePlan
+          test -s build/reports/kover/report.xml
