@@ -210,6 +210,28 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
             "rules": len(rules), "high_or_critical": 0}
 
 
+def _probe_fixture_verdict(path: Path, doc, expected_failure, language, current_sha) -> None:
+    """Run one offline fixture, checking both rejection and accepted identity."""
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    try:
+        verdict = check(path.parent, language, current_sha)
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        if expected_failure is None or expected_failure not in str(error):
+            raise AssertionError(f"unexpected verdict: {error}") from error
+    else:
+        if expected_failure is not None:
+            raise AssertionError(f"failure not detected: {expected_failure}")
+        expected_fields = {
+            "high_or_critical": 0,
+            "candidate_sha": current_sha,
+            "language": language,
+            "sarif_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        for field, expected in expected_fields.items():
+            if verdict[field] != expected:
+                raise AssertionError(f"unexpected verdict field: {field}")
+
+
 def self_test() -> None:
     sha = "a" * 40
     def fixture(language="java-kotlin", score="5.0", results=True, security=True):
@@ -239,24 +261,7 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "result.sarif"
         def probe(doc, expected_failure=None, language="java-kotlin", current_sha=sha):
-            path.write_text(json.dumps(doc), encoding="utf-8")
-            try:
-                verdict = check(Path(tmp), language, current_sha)
-            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
-                if expected_failure is None or expected_failure not in str(error):
-                    raise AssertionError(f"unexpected verdict: {error}") from error
-            else:
-                if expected_failure is not None:
-                    raise AssertionError(f"failure not detected: {expected_failure}")
-                expected_fields = {
-                    "high_or_critical": 0,
-                    "candidate_sha": current_sha,
-                    "language": language,
-                    "sarif_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                }
-                for field, expected in expected_fields.items():
-                    if verdict[field] != expected:
-                        raise AssertionError(f"unexpected verdict field: {field}")
+            _probe_fixture_verdict(path, doc, expected_failure, language, current_sha)
 
         probe(fixture())
         # Real CodeQL 2.27.2 clean SARIF has zero driver rules/results but
