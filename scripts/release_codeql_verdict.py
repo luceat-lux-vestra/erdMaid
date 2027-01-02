@@ -18,6 +18,21 @@ LANGUAGES = {"actions", "java-kotlin"}
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 
 
+def parse_security_severity(score, rule_id: str) -> float:
+    """Normalize one SARIF severity value without accepting invalid JSON types."""
+    # A JSON boolean is not a numeric CVSS severity, even though
+    # Python's float() would silently coerce it to 0.0 or 1.0.
+    if isinstance(score, bool):
+        raise ValueError(f"unparseable security severity: {rule_id}")
+    try:
+        value = float(score)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"unparseable security severity: {rule_id}") from exc
+    if not math.isfinite(value) or not 0 <= value <= 10:
+        raise ValueError(f"out-of-range security severity: {rule_id}")
+    return value
+
+
 def check(directory: Path, language: str, candidate_sha: str) -> dict:
     if language not in LANGUAGES:
         raise ValueError("unexpected language")
@@ -145,16 +160,7 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
         if security and not scores:
             raise ValueError(f"security finding has no severity: {rule_id}")
         for score in scores:
-            # A JSON boolean is not a numeric CVSS severity, even though
-            # Python's float() would silently coerce it to 0.0 or 1.0.
-            if isinstance(score, bool):
-                raise ValueError(f"unparseable security severity: {rule_id}")
-            try:
-                val = float(score)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"unparseable security severity: {rule_id}") from exc
-            if not math.isfinite(val) or not 0 <= val <= 10:
-                raise ValueError(f"out-of-range security severity: {rule_id}")
+            val = parse_security_severity(score, rule_id)
             if val >= 7.0:
                 high.append((rule_id, val))
     if high:
