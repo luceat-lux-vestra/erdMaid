@@ -146,8 +146,6 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
             raise ValueError(f"security finding has no severity: {rule_id}")
         for score in scores:
             try:
-                if score is None:
-                    raise TypeError("security severity cannot be null")
                 val = float(score)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"unparseable security severity: {rule_id}") from exc
